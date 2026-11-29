@@ -1,13 +1,13 @@
 {
   "version": "nightly-3007551",
-  "build": 475,
+  "build": 476,
   "commit": "3007551",
-  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-475-20261128-3007551.exe",
-  "sha256": "0e7b6b8fe62975157f47030ce94f29504c015eb9898313892fb5f5e9ffd335de",
-  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-475-20261128-3007551.exe",
-  "installer_sha256": "58d506c7188fea0f8f5e0398872d644ab9a5590f27315ae54255ec3b5bb42fc1",
-  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-475-20261128-3007551",
-  "linux_sha256": "627ceeabf7959acbe7b04b2948adbcbda667c51fc40485b1a1812d4897996261",
+  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-476-20261129-3007551.exe",
+  "sha256": "ff3341f4e8976bb6ae3a55bf78b143bc94fb350d5393234fa02d33bd4fabc34d",
+  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-476-20261129-3007551.exe",
+  "installer_sha256": "45290b68d43171721fed7d9424451508a894023c0d7520d0b7b044c176795229",
+  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-476-20261129-3007551",
+  "linux_sha256": "a544a2c8909395653f6ad3f98d9b3541c717574276da01703cfaf8c0a0f672f9",
   "assets": [
     {
       "name": "openvr_api.dll",
@@ -25,6 +25,6 @@
       "sha256": "bee3fbafcf518285939df89ac1fb672acf45d25ec6564de8b991f60eaed2f58f"
     }
   ],
-  "released": "2026-11-28T16:50:08Z",
+  "released": "2026-11-29T14:04:20Z",
   "notes": "pwcapture: RPW_RATEHINT_FPS rig knob for TestDMABufEncodeAPI (live fps cap verification)"
 }
