@@ -385,9 +385,13 @@ type RouteManager struct {
 	remoteAdvert map[string]Advert // peer node id → last advert
 	pendingAns   map[string]*pendingAnswer
 	pendingOff   map[string]*pendingOffer
-	active       map[string]*activeRoute
-	tov          map[string]string // per-(peer,source) transport override (SetTransportOverride)
-	unsub        []func()
+	// rejected: why our offers did not come up (refusal reason / no answer), keyed by session, so the
+	// receive layer can show "offer refused: <reason>" instead of a silent retry loop. Bounded:
+	// rejectedMax entries, drop-oldest.
+	rejected map[string]rejection
+	active   map[string]*activeRoute
+	tov      map[string]string // per-(peer,source) transport override (SetTransportOverride)
+	unsub    []func()
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -471,6 +475,59 @@ func (rm *RouteManager) UnregisterSink(id string) {
 }
 
 // UnregisterSource detaches a media source (a Spout sender that vanished) and re-advertises.
+// SetSourceAvailability marks a registered source unavailable (reason != "") or available again ("").
+// An unavailable source stays advertised WITH its reason and every offer for it is refused with that
+// reason (no encode child spawned for a dead capture). Re-advertises on change only.
+func (rm *RouteManager) SetSourceAvailability(id, reason string) {
+	rm.mu.Lock()
+	s, ok := rm.sources[id]
+	changed := ok && s.desc.Unavailable != reason
+	if changed {
+		s.desc.Unavailable = reason
+		rm.sources[id] = s
+	}
+	rm.mu.Unlock()
+	if changed {
+		rm.Advertise()
+	}
+}
+
+// rejection is one offer that did not come up, with why.
+type rejection struct {
+	reason string
+	at     time.Time
+}
+
+const rejectedMax = 64
+
+// noteRejection records why an offer did not come up (drop-oldest past rejectedMax).
+func (rm *RouteManager) noteRejection(session, reason string) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	if rm.rejected == nil {
+		rm.rejected = map[string]rejection{}
+	}
+	if _, ok := rm.rejected[session]; !ok && len(rm.rejected) >= rejectedMax {
+		var oldK string
+		var oldT time.Time
+		for k, v := range rm.rejected {
+			if oldK == "" || v.at.Before(oldT) {
+				oldK, oldT = k, v.at
+			}
+		}
+		delete(rm.rejected, oldK)
+	}
+	rm.rejected[session] = rejection{reason: reason, at: time.Now()}
+}
+
+// Rejection reports why our offer for session did not come up (refused by the sender / no answer).
+func (rm *RouteManager) Rejection(session string) (string, bool) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	r, ok := rm.rejected[session]
+	return r.reason, ok
+}
+
 func (rm *RouteManager) UnregisterSource(id string) {
 	rm.mu.Lock()
 	_, ok := rm.sources[id]
@@ -818,6 +875,11 @@ func (rm *RouteManager) onOffer(ev Event) {
 		}
 		return
 	}
+	if src.desc.Unavailable != "" { // dead capture: refuse with the reason, never spawn an encoder for it
+		rm.warnf("offer refused - source unavailable", map[string]any{"session": off.Session, "source": off.SourceID, "reason": src.desc.Unavailable})
+		rm.answer(Answer{Session: off.Session, Accept: false, Reason: "source unavailable on the sender: " + src.desc.Unavailable})
+		return
+	}
 	if !admit { // route cap / RSS ceiling - refuse rather than let the media plane run away (host protection)
 		rm.warnf("offer refused - media guard", map[string]any{"session": off.Session, "reason": reason})
 		rm.answer(Answer{Session: off.Session, Accept: false, Reason: reason})
@@ -956,6 +1018,7 @@ func (rm *RouteManager) onAnswer(ev Event) {
 	}
 	if !ans.Accept {
 		rm.warnf("offer rejected", map[string]any{"session": ans.Session, "reason": ans.Reason})
+		rm.noteRejection(ans.Session, ans.Reason)
 		return
 	}
 	go rm.guard("dialAndReceive", func() { rm.dialAndReceive(ctx, ev.Origin, ans, po) })
@@ -1983,8 +2046,12 @@ func (rm *RouteManager) endRoute(session string, conn frameConn, err error, dir 
 
 func (rm *RouteManager) expireOffer(session string) {
 	rm.mu.Lock()
+	_, pending := rm.pendingOff[session]
 	delete(rm.pendingOff, session)
 	rm.mu.Unlock()
+	if pending {
+		rm.noteRejection(session, "no answer from the sender (peer busy, offline or not running the media plane)")
+	}
 }
 
 func (rm *RouteManager) expireAnswer(session string) {

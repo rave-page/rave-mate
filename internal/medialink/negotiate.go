@@ -90,6 +90,9 @@ type SourceDesc struct {
 	FPS      float64 `json:"fps,omitempty"`      // video
 	Sample   int     `json:"sample,omitempty"`   // audio sample rate (Hz)
 	Channels int     `json:"channels,omitempty"` // audio
+	// Unavailable: the source is registered but cannot deliver now (e.g. capture device unplugged);
+	// offers are refused with this reason. Additive: an old receiver ignores it and gets the refusal.
+	Unavailable string `json:"unavailable,omitempty"`
 }
 
 // SinkDesc describes a place an instance can present an incoming stream (a Spout sender name, an

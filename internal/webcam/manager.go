@@ -48,6 +48,12 @@ type Router interface {
 	UnregisterSource(id string)
 }
 
+// availabilitySetter is the optional router surface that marks a registered source unavailable with a
+// reason (medialink.RouteManager): offers are then refused with it instead of streaming 0 frames.
+type availabilitySetter interface {
+	SetSourceAvailability(id, reason string)
+}
+
 // camSourceID is the webcam's medialink source id (one camera per instance).
 const camSourceID = "webcam"
 
@@ -84,6 +90,7 @@ type Manager struct {
 	unsub        []func()
 	taps         map[uint64]chan *medialink.Frame // network-route fan-out (P4)
 	tapSeq       uint64
+	availReason  string // last pushed source unavailability ("" = available)
 }
 
 // New builds the manager (does nothing until Start).
@@ -153,6 +160,7 @@ func (m *Manager) runLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			m.publishStatus()
+			m.syncAvailability()
 		}
 	}
 }
@@ -204,7 +212,7 @@ func (m *Manager) StartCamera(device string, w, h, fps int) error {
 		m.mu.Unlock()
 		return err
 	}
-	m.running, m.cur, m.stopCap, m.capStat, m.localSender, m.lastErr = true, desc, stop, stats, sender, ""
+	m.running, m.cur, m.stopCap, m.capStat, m.localSender, m.lastErr, m.availReason = true, desc, stop, stats, sender, "", ""
 	m.mu.Unlock()
 	if m.router != nil { // P4: the running camera is a routable video source
 		m.router.RegisterSource(medialink.SourceDesc{ID: camSourceID, Name: "Webcam " + device,
@@ -217,6 +225,47 @@ func (m *Manager) StartCamera(device string, w, h, fps int) error {
 	m.restoreProps(device) // re-apply remembered UVC settings for this device
 	m.publishStatus()
 	return nil
+}
+
+// unavailableReason derives the network source's unavailability from the capture: down with an error
+// since its last successful start (device unplugged: "device ... not connected", ffmpeg exits) =
+// unavailable. "" while starting or healthy. Incident 2026-12-03: the unplugged C920 was still
+// advertised, routes were accepted and streamed 0 frames forever.
+func unavailableReason(s capStats) string {
+	if s.SrcUp || s.LastErr == "" {
+		return ""
+	}
+	return "capture device not delivering (" + s.LastErr + ")"
+}
+
+// syncAvailability pushes the capture's availability to the router on change (status cadence).
+func (m *Manager) syncAvailability() {
+	as, ok := m.router.(availabilitySetter)
+	if !ok {
+		return
+	}
+	m.mu.Lock()
+	fn, running := m.capStat, m.running
+	m.mu.Unlock()
+	reason := ""
+	if running && fn != nil {
+		reason = unavailableReason(fn()) // stats read outside m.mu (CaptureStats discipline)
+	}
+	m.mu.Lock()
+	changed := m.running && reason != m.availReason
+	if changed {
+		m.availReason = reason
+	}
+	m.mu.Unlock()
+	if !changed {
+		return
+	}
+	as.SetSourceAvailability(camSourceID, reason)
+	if reason != "" {
+		m.log.Warn(source, "network source marked unavailable - offers are refused with the reason until the capture recovers", map[string]any{"reason": reason})
+	} else {
+		m.log.Info(source, "network source available again", nil)
+	}
 }
 
 // restoreProps re-applies the remembered per-device UVC settings (bonus: settings persist per

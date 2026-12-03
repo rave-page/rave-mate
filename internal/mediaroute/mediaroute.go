@@ -112,6 +112,35 @@ type Receive struct {
 	Since    time.Time
 	Active   bool // route is LIVE in the router now (vs offered-but-not-up / ended-but-not-yet-GC'd)
 	EverUp   bool // route was LIVE at least once (distinguishes a still-establishing offer from a died route)
+	// Refused: why the offer did not come up (sender refusal reason / no answer); "" = none known.
+	Refused string `json:",omitempty"`
+	// NoSignal: a LIVE route that has delivered no frame for >= noSignalAfter ("" = frames flowing).
+	NoSignal string `json:",omitempty"`
+}
+
+// noSignalAfter: a live route with no frame progress this long is reported "no signal from sender".
+const noSignalAfter = 10 * time.Second
+
+// rejectionReporter is the optional router surface (medialink.RouteManager) naming why an offer failed.
+type rejectionReporter interface {
+	Rejection(session string) (string, bool)
+}
+
+// signalObs is one live receive's frame-progress state (scan cadence). Bounded by m.receives.
+type signalObs struct {
+	frames  uint64
+	advance time.Time // last time frames moved (or the route went live)
+	warned  bool
+}
+
+// routeFrames is a recv route's delivered-frame counter: wire frames, or the native receive child's
+// delivered/published counts (the native path does not count Frames in the Go stat).
+func routeFrames(s medialink.RouteStat) uint64 {
+	f := s.Frames
+	if n := s.NativeRX; n != nil {
+		f = max(f, n.Delivered, n.Published)
+	}
+	return f
 }
 
 // Sender is the local destination sender name of this receive.
@@ -192,6 +221,8 @@ type Manager struct {
 	// peer-side rename never opens a second sender (keyed peer\x00sourceID; capped at destsMax, past
 	// which the advert name is used unpinned).
 	dests map[string]string
+	// signal: per live receive session frame progress (no-signal detection). Bounded by receives.
+	signal map[string]*signalObs
 
 	// VRAM-pressure release of parked senders (pressure.go). pressureFloor = enter threshold (MB).
 	pressureFloor func() uint64
@@ -221,7 +252,7 @@ func New(o Options) *Manager {
 		newSharedSnd: o.NewSharedSender, openSource: o.OpenSource, openSink: o.OpenSink,
 		shared: map[string]medialink.SourceDesc{}, rates: map[string]*fpsObs{}, receives: map[string]Receive{},
 		parked: map[string]*parkedSink{}, stopping: map[string]bool{}, now: time.Now,
-		kept: map[string]bool{}, released: map[string]bool{}, dests: map[string]string{},
+		kept: map[string]bool{}, released: map[string]bool{}, dests: map[string]string{}, signal: map[string]*signalObs{},
 		holds: map[string]Hold{}, holdLog: map[string]time.Time{}, release: map[string]*releaseState{}, attempts: map[string]*attemptState{},
 		pending: map[string]Admission{}, claimAt: map[string]time.Time{}, keeper: o.Keeper,
 		kSinks: map[string]*keeperSink{}, srcCaps: map[string][2]int{},
@@ -422,12 +453,15 @@ func (m *Manager) advertFPS(n string, prev medialink.SourceDesc, had bool) (fps,
 	return fps, measured, ok
 }
 
-// cleanup unregisters per-receive sinks whose route never came up / already ended.
+// cleanup unregisters per-receive sinks whose route never came up / already ended, and tracks frame
+// progress of live receives (no-signal detection, logged on transition).
 func (m *Manager) cleanup() {
 	active := map[string]bool{}
-	for _, s := range m.router.Stats() {
+	stats := m.router.Stats()
+	for _, s := range stats {
 		active[s.Session] = true
 	}
+	m.trackSignal(stats)
 	m.mu.Lock()
 	var drop []Receive
 	for sess, r := range m.receives {
@@ -440,6 +474,74 @@ func (m *Manager) cleanup() {
 	for _, r := range drop {
 		m.router.UnregisterSink(r.SinkID)
 	}
+}
+
+// trackSignal updates frame progress of live receive routes; a route with no progress for
+// noSignalAfter is logged once ("no signal from sender") and reported via Receive.NoSignal.
+func (m *Manager) trackSignal(stats []medialink.RouteStat) {
+	now := m.now()
+	byS := map[string]medialink.RouteStat{}
+	for _, s := range stats {
+		byS[s.Session] = s
+	}
+	type ev struct {
+		r       Receive
+		lost    bool
+		silence time.Duration
+	}
+	var evs []ev
+	m.mu.Lock()
+	for sess, r := range m.receives {
+		s, live := byS[sess]
+		if !live {
+			delete(m.signal, sess)
+			continue
+		}
+		f := routeFrames(s)
+		o := m.signal[sess]
+		if o == nil {
+			m.signal[sess] = &signalObs{frames: f, advance: now}
+			continue
+		}
+		if f != o.frames {
+			o.frames, o.advance = f, now
+			if o.warned {
+				o.warned = false
+				evs = append(evs, ev{r: r})
+			}
+			continue
+		}
+		if d := now.Sub(o.advance); d >= noSignalAfter && !o.warned {
+			o.warned = true
+			evs = append(evs, ev{r: r, lost: true, silence: d})
+		}
+	}
+	for sess := range m.signal {
+		if _, ok := m.receives[sess]; !ok {
+			delete(m.signal, sess)
+		}
+	}
+	m.mu.Unlock()
+	for _, e := range evs {
+		if e.lost {
+			m.log.Warn(source, "no signal from sender - live route delivers no frames (sender capture down?)",
+				map[string]any{"peer": e.r.Peer, "source": e.r.SourceID, "sender": e.r.Sender(), "silentS": int(e.silence.Seconds())})
+		} else {
+			m.log.Info(source, "signal restored on receive route", map[string]any{"peer": e.r.Peer, "source": e.r.SourceID})
+		}
+	}
+}
+
+// noSignalLocked is the Receive.NoSignal text for a session (caller holds m.mu).
+func (m *Manager) noSignalLocked(sess string, now time.Time) string {
+	o := m.signal[sess]
+	if o == nil {
+		return ""
+	}
+	if d := now.Sub(o.advance); d >= noSignalAfter {
+		return fmt.Sprintf("0 frames for %ds", int(d.Seconds()))
+	}
+	return ""
 }
 
 // RemoteSource is one receivable video source on a paired instance (UI listing).
@@ -472,6 +574,24 @@ func (m *Manager) RemoteVideoSources() []RemoteSource {
 // the GC grace (a dead session lingers in the map until cleanup).
 func (m *Manager) Receives() []Receive {
 	live := m.liveSessions()
+	now := m.now()
+	// Rejection reasons are read BEFORE m.mu: the router lock is never taken inside m.mu.
+	refused := map[string]string{}
+	if rr, ok := m.router.(rejectionReporter); ok {
+		m.mu.Lock()
+		sess := make([]string, 0, len(m.receives))
+		for s := range m.receives {
+			if !live[s] {
+				sess = append(sess, s)
+			}
+		}
+		m.mu.Unlock()
+		for _, s := range sess {
+			if why, ok := rr.Rejection(s); ok {
+				refused[s] = why
+			}
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]Receive, 0, len(m.receives))
@@ -481,6 +601,11 @@ func (m *Manager) Receives() []Receive {
 			m.receives[sess] = r // once live, always "was up" (so a later death re-offers fast, not as in-flight)
 		}
 		r.Active = live[sess]
+		if r.Active {
+			r.NoSignal = m.noSignalLocked(sess, now)
+		} else {
+			r.Refused = refused[sess]
+		}
 		out = append(out, r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Since.Before(out[j].Since) })

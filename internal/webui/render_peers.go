@@ -575,7 +575,7 @@ func (u *UI) peerRecvState(resolve func(string) string) peerRecvSt {
 		kbps, fps := u.sourceCaps(r.Peer, r.SourceID)
 		st.Rows = append(st.Rows, peerRecvRowSt{
 			Mark: "◂ ",
-			Line: i18n.T("peers.receiveVideoLine", i18n.A{"name": r.Name, "peer": resolve(r.Peer)}),
+			Line: recvLine(r, resolve),
 			Btn:  uiBtn{Label: i18n.T("player.stop"), Variant: "destructive", Act: "media-stop:" + r.Session},
 			Caps: true,
 			Kbps: resolveSelectBox(i18n.T("peers.capBitrate"), "media-cap-kbps:"+r.Peer+"/"+r.SourceID, capKbpsOptions(kbps), strconv.Itoa(kbps)),
@@ -1134,6 +1134,21 @@ func fmtRemoteDeck(ds peerbridge.DeckState) string {
 	return s
 }
 
+// recvLine is one receive row's text: source, peer, destination sender, plus the route's state when it
+// is not delivering (offer refused with the sender's reason / no signal) - incident 2026-12-03: a dead
+// source looked healthy with 0 frames and no error anywhere on the receiver.
+func recvLine(r mediaroute.Receive, resolve func(string) string) string {
+	name := strings.TrimPrefix(r.Sender(), mediaroute.SenderName(""))
+	line := i18n.T("peers.receiveVideoLine", i18n.A{"name": name, "peer": resolve(r.Peer)})
+	switch {
+	case r.NoSignal != "":
+		line += " · " + i18n.T("peers.receiveNoSignal", i18n.A{"reason": r.NoSignal})
+	case !r.Active && r.Refused != "":
+		line += " · " + i18n.T("peers.receiveRefused", i18n.A{"reason": r.Refused})
+	}
+	return line
+}
+
 func fmtRemoteSource(s mediaroute.RemoteSource, resolve func(string) string) string {
 	d := s.Desc
 	line := fmt.Sprintf("%s @ %s", d.Name, resolve(s.Peer))
@@ -1142,6 +1157,9 @@ func fmtRemoteSource(s mediaroute.RemoteSource, resolve func(string) string) str
 		if d.FPS > 0 {
 			line += fmt.Sprintf("@%.0f", d.FPS)
 		}
+	}
+	if d.Unavailable != "" {
+		line += " · " + i18n.T("peers.sourceUnavailable", i18n.A{"reason": d.Unavailable})
 	}
 	return line
 }
