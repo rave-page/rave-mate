@@ -172,6 +172,13 @@ type Manager struct {
 	// stopping marks senders whose NEXT keptSink.Close must destroy (explicit StopReceive) rather
 	// than park. Keyed by sender name; deleted when consumed.
 	stopping map[string]bool
+	// kept / released: daemon-pushed destination intent over the cfg spawn snapshot (the media child's
+	// RememberedReceives is only the spawn copy). kept = a paused receive's destination (claimed, no TTL);
+	// released = a forgotten/stale destination (never claimed again this process). Keyed by sender
+	// name; bounded by the remembered set (one entry per remembered destination; a name lives in at most
+	// one of the two maps).
+	kept     map[string]bool
+	released map[string]bool
 
 	// VRAM-pressure release of parked senders (pressure.go). pressureFloor = enter threshold (MB).
 	pressureFloor func() uint64
@@ -201,6 +208,7 @@ func New(o Options) *Manager {
 		newSharedSnd: o.NewSharedSender, openSource: o.OpenSource, openSink: o.OpenSink,
 		shared: map[string]medialink.SourceDesc{}, rates: map[string]*fpsObs{}, receives: map[string]Receive{},
 		parked: map[string]*parkedSink{}, stopping: map[string]bool{}, now: time.Now,
+		kept: map[string]bool{}, released: map[string]bool{},
 		holds: map[string]Hold{}, holdLog: map[string]time.Time{}, release: map[string]*releaseState{}, attempts: map[string]*attemptState{},
 		pending: map[string]Admission{}, claimAt: map[string]time.Time{}, keeper: o.Keeper,
 		kSinks: map[string]*keeperSink{}, srcCaps: map[string][2]int{},
@@ -561,6 +569,7 @@ func (m *Manager) StartReceive(peer, sourceID string) (string, error) {
 	if !parked {
 		m.pending[sender] = a // the answer-time open honours THIS decision (tier, verified attempt)
 	}
+	delete(m.released, sender) // (re)activated: its destination is wanted again
 	m.mu.Unlock()
 	m.clearHeld(sender, a)
 	m.router.RegisterSink(medialink.SinkDesc{ID: sinkID, Name: sender, Kind: medialink.KindVideo},
@@ -693,6 +702,69 @@ func (m *Manager) StopReceive(session string) {
 		closeOrDestroy(destroyNow)
 		m.log.Info(source, "receive stopped - kept-alive sender destroyed", map[string]any{"session": session})
 	}
+}
+
+// SenderName is the local republish sender ("rave-mate link <name>") for a received source name.
+func SenderName(name string) string { return linkPrefix + name }
+
+// PauseReceive ends one receive route but KEEPS its destination sender (parked as claimed, no idle
+// TTL): Resolume's clip stays bound to the same sender while the route is paused. The daemon keeps the
+// remembered entry (paused); ReleaseDestination is the forget path.
+func (m *Manager) PauseReceive(session string) {
+	m.mu.Lock()
+	r, ok := m.receives[session]
+	delete(m.receives, session)
+	if ok {
+		name := linkPrefix + r.Name
+		m.kept[name] = true
+		delete(m.released, name)
+		delete(m.stopping, name)
+		if p, parked := m.parked[name]; parked {
+			p.claimed = true
+		}
+	}
+	m.mu.Unlock()
+	m.router.CloseRoute(session) // keptSink.Close parks the sender (claimed via kept)
+	if ok {
+		m.router.UnregisterSink(r.SinkID)
+		m.log.Info(source, "receive paused - destination sender kept", map[string]any{"session": session, "sender": linkPrefix + r.Name})
+	}
+}
+
+// ReleaseDestination destroys a remembered destination sender (forget / stale entry): a live route
+// on it is closed with destroy semantics, a parked one is destroyed, and claimRemembered never claims
+// it again in this process (the cfg spawn snapshot may still list it). Idempotent.
+func (m *Manager) ReleaseDestination(sender string) {
+	if !strings.HasPrefix(sender, linkPrefix) {
+		sender = linkPrefix + sender
+	}
+	m.mu.Lock()
+	var sessions []Receive
+	for sess, r := range m.receives {
+		if linkPrefix+r.Name == sender {
+			sessions = append(sessions, r)
+			delete(m.receives, sess)
+		}
+	}
+	var destroyNow medialink.Sink
+	if p, parked := m.parked[sender]; parked {
+		delete(m.parked, sender)
+		destroyNow = p.inner
+	} else if len(sessions) > 0 {
+		m.stopping[sender] = true // the closing route's keptSink.Close destroys instead of parking
+	}
+	delete(m.kept, sender)
+	delete(m.claimAt, sender)
+	m.released[sender] = true
+	m.mu.Unlock()
+	for _, r := range sessions {
+		m.router.CloseRoute(r.Session)
+		m.router.UnregisterSink(r.SinkID)
+	}
+	if destroyNow != nil {
+		closeOrDestroy(destroyNow)
+	}
+	m.log.Info(source, "destination sender released", map[string]any{"sender": sender, "routesClosed": len(sessions), "wasParked": destroyNow != nil})
 }
 
 // preferredCodecForModel maps the config preferred-codec string to the wire codec used to estimate
@@ -1029,6 +1101,20 @@ func (m *Manager) reapParked() {
 
 // isRemembered reports whether sender name is the destination of a remembered receive.
 func (m *Manager) isRemembered(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.rememberedLocked(name)
+}
+
+// rememberedLocked is isRemembered for callers holding m.mu (cfg is a pure snapshot read). Daemon
+// pushes (kept / released) win over the spawn snapshot.
+func (m *Manager) rememberedLocked(name string) bool {
+	if m.released[name] {
+		return false
+	}
+	if m.kept[name] {
+		return true
+	}
 	if m.cfg == nil {
 		return false
 	}
@@ -1039,9 +1125,6 @@ func (m *Manager) isRemembered(name string) bool {
 	}
 	return false
 }
-
-// rememberedLocked is isRemembered for callers holding m.mu (cfg is a pure snapshot read).
-func (m *Manager) rememberedLocked(name string) bool { return m.isRemembered(name) }
 
 // claimRetry bounds how often an unclaimed remembered destination is re-tried (admission is cheap,
 // but a refused claim must not log/allocate every scan).
@@ -1076,7 +1159,7 @@ func (m *Manager) claimRemembered() {
 			}
 		}
 		last, tried := m.claimAt[name]
-		if parked || busy || (tried && now.Sub(last) < claimRetry) {
+		if parked || busy || m.released[name] || (tried && now.Sub(last) < claimRetry) {
 			m.mu.Unlock()
 			continue
 		}

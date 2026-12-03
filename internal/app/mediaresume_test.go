@@ -19,12 +19,26 @@ type fakeRecv struct {
 	recvs  []mediaroute.Receive
 	starts int
 	held   bool // StartReceive answers a pre-offer VRAM hold
+	// DestinationControl calls (stop != forget).
+	stopped, paused, released []string
+}
+
+func (f *fakeRecv) PauseReceive(sess string)         { f.paused = append(f.paused, sess); f.drop(sess) }
+func (f *fakeRecv) ReleaseDestination(sender string) { f.released = append(f.released, sender) }
+func (f *fakeRecv) drop(sess string) {
+	out := f.recvs[:0]
+	for _, r := range f.recvs {
+		if r.Session != sess {
+			out = append(out, r)
+		}
+	}
+	f.recvs = out
 }
 
 func (f *fakeRecv) Start(context.Context)                         {}
 func (f *fakeRecv) RemoteVideoSources() []mediaroute.RemoteSource { return f.avail }
 func (f *fakeRecv) Receives() []mediaroute.Receive                { return f.recvs }
-func (f *fakeRecv) StopReceive(string)                            {}
+func (f *fakeRecv) StopReceive(sess string)                       { f.stopped = append(f.stopped, sess); f.drop(sess) }
 func (f *fakeRecv) FrameShot(string, int, int, int, [4]int) (mediaroute.FrameShot, error) {
 	return mediaroute.FrameShot{}, nil
 }
@@ -197,5 +211,64 @@ func TestReconcileResumesOnPeerReconnect(t *testing.T) {
 	rr.reconcile()
 	if f.starts != 2 {
 		t.Fatalf("not re-offered on peer reconnect: starts=%d", f.starts)
+	}
+}
+
+// Explicit stop of a remembered receive PAUSES (defect 3, 2026-12-03): entry kept with Paused, route
+// paused via PauseReceive (destination kept), never auto-reactivated; resume re-offers at once.
+func TestStopPausesNotForgets(t *testing.T) {
+	f := &fakeRecv{avail: []mediaroute.RemoteSource{srcAvail("p1", "vrc")}}
+	rr := newRR(f, config.RememberedReceive{Peer: "p1", SourceID: "vrc", Name: "Spout2PW (VRChat): VRCSender1"})
+	rr.reconcile() // offers
+	rr.StopReceive("sess")
+	if len(f.paused) != 1 || len(f.stopped) != 0 || len(f.released) != 0 {
+		t.Fatalf("stop must pause (keep destination): paused=%v stopped=%v released=%v", f.paused, f.stopped, f.released)
+	}
+	got, ok := rr.cfg.Features.MediaLink.FindReceive("p1", "vrc")
+	if !ok || !got.Paused {
+		t.Fatalf("stop must keep the entry paused: %+v ok=%v", got, ok)
+	}
+	for i := 0; i < 3; i++ {
+		rr.reconcile()
+	}
+	if f.starts != 1 {
+		t.Fatalf("paused entry auto-reactivated: starts=%d", f.starts)
+	}
+	if err := rr.ResumeReceive("p1", "vrc"); err != nil {
+		t.Fatal(err)
+	}
+	rr.reconcile()
+	if f.starts != 2 {
+		t.Fatalf("resume must re-offer at once: starts=%d", f.starts)
+	}
+}
+
+// An explicit start of a paused entry resumes it (UI "receive" on a paused source).
+func TestExplicitStartResumesPaused(t *testing.T) {
+	f := &fakeRecv{avail: []mediaroute.RemoteSource{srcAvail("p1", "vrc")}}
+	rr := newRR(f, config.RememberedReceive{Peer: "p1", SourceID: "vrc", Paused: true})
+	if _, err := rr.StartReceive("p1", "vrc"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := rr.cfg.Features.MediaLink.FindReceive("p1", "vrc"); got.Paused {
+		t.Fatal("explicit start must clear Paused")
+	}
+}
+
+// Forget is the separate explicit action: entry removed, destination released.
+func TestForgetReleasesDestination(t *testing.T) {
+	f := &fakeRecv{avail: []mediaroute.RemoteSource{srcAvail("p1", "vrc")}}
+	rr := newRR(f, config.RememberedReceive{Peer: "p1", SourceID: "vrc", Name: "VRCSender1"})
+	if err := rr.ForgetReceive("p1", "vrc"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rr.cfg.Features.MediaLink.FindReceive("p1", "vrc"); ok {
+		t.Fatal("forget must remove the entry")
+	}
+	if len(f.released) != 1 || f.released[0] != "rave-mate link VRCSender1" {
+		t.Fatalf("forget must release the destination: %v", f.released)
+	}
+	if err := rr.ForgetReceive("p1", "vrc"); err == nil {
+		t.Fatal("forget of an unknown entry must error")
 	}
 }

@@ -64,6 +64,8 @@ type Control interface {
 	RouteStart(peer, source string) string                 // receiving side: request peer's source (same path as the UI)
 	RouteStop(peer, source string) string                  // receiving side: stop a route by source name, or "all"
 	RouteCap(peer, arg string) string                      // receiving side: show/set a received source's per-source caps
+	RouteResume(peer, source string) string                // receiving side: resume a paused remembered receive
+	RouteForget(peer, source string) string                // receiving side: forget a remembered receive (route + destination + entry)
 	RemoteScreenshot(nodeID, path string, vr bool) string  // screenshot a paired peer's app window (vr=VR-View) to a local PNG; status line
 	VRInputDiag() string                                   // this instance's SteamVR Input action/binding diagnostic
 	RemoteVRInputDiag(nodeID string) string                // a paired peer's VR input/binding diagnostic (nodeID "" = first connected)
@@ -475,6 +477,18 @@ func handleConn(conn net.Conn, ctrl Control) {
 			return
 		}
 		fmt.Fprintln(conn, ctrl.RouteStop(peer, source))
+	case strings.HasPrefix(cmd, "ROUTE-RESUME "), strings.HasPrefix(cmd, "ROUTE-FORGET "):
+		verb, rest, _ := strings.Cut(cmd, " ")
+		peer, source := cutFirstField(strings.TrimSpace(rest))
+		if peer == "" || source == "" {
+			fmt.Fprintln(conn, "usage: "+verb+" <peer> <source>")
+			return
+		}
+		if verb == "ROUTE-RESUME" {
+			fmt.Fprintln(conn, ctrl.RouteResume(peer, source))
+		} else {
+			fmt.Fprintln(conn, ctrl.RouteForget(peer, source))
+		}
 	case strings.HasPrefix(cmd, "REMOTE-SHOT-VR "):
 		nodeID, path := parseRemoteShot(cmd[len("REMOTE-SHOT-VR "):])
 		fmt.Fprintln(conn, ctrl.RemoteScreenshot(nodeID, path, true))

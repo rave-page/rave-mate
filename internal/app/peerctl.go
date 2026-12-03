@@ -701,7 +701,8 @@ func (c *appControl) RouteStop(peer, source string) string {
 	}
 	pid, ok := matchNodeID(list, peer)
 	if !ok {
-		return fmt.Sprintf("no active route from a peer matching %q (run `ctl routes`)", peer)
+		// No live route: a remembered entry (e.g. one stuck offering) is paused by config.
+		return c.routeIntent(peer, source, "pause")
 	}
 	all := strings.EqualFold(strings.TrimSpace(source), "all")
 	var stopped []string
@@ -715,7 +716,59 @@ func (c *appControl) RouteStop(peer, source string) string {
 		}
 	}
 	if len(stopped) == 0 {
+		if !all {
+			return c.routeIntent(peer, source, "pause")
+		}
 		return fmt.Sprintf("no matching route from %s for %q", peerShort(pid), source)
 	}
-	return fmt.Sprintf("stopped %d route(s) from %s: %s", len(stopped), peerShort(pid), strings.Join(stopped, ", "))
+	return fmt.Sprintf("stopped %d route(s) from %s: %s (remembered sources are PAUSED: destination kept, not auto-reactivated - route-resume restarts, route-forget removes)",
+		len(stopped), peerShort(pid), strings.Join(stopped, ", "))
+}
+
+// receiveIntent is the remembered-receive intent surface (rememberingReceives): stop != forget.
+type receiveIntent interface {
+	PauseRemembered(peer, sourceID string) error
+	ResumeReceive(peer, sourceID string) error
+	ForgetReceive(peer, sourceID string) error
+}
+
+// RouteResume resumes a paused remembered receive (ctl route-resume).
+func (c *appControl) RouteResume(peer, source string) string {
+	return c.routeIntent(peer, source, "resume")
+}
+
+// RouteForget removes a remembered receive: route + destination sender + entry (ctl route-forget).
+func (c *appControl) RouteForget(peer, source string) string {
+	return c.routeIntent(peer, source, "forget")
+}
+
+// routeIntent resolves (peer, source) among the remembered receives and applies op.
+func (c *appControl) routeIntent(peer, source, op string) string {
+	ri, ok := c.mediaRoutes.(receiveIntent)
+	if !ok || c.cfg == nil {
+		return "error: remembered receives unsupported by this media plane"
+	}
+	r, err := resolveRemembered(c.cfg.Features.MediaLink.RememberedReceives, peer, source)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	label := fmt.Sprintf("%s %s (%s)", peerShort(r.Peer), r.SourceID, r.Name)
+	switch op {
+	case "pause":
+		err = ri.PauseRemembered(r.Peer, r.SourceID)
+	case "resume":
+		err = ri.ResumeReceive(r.Peer, r.SourceID)
+	default:
+		err = ri.ForgetReceive(r.Peer, r.SourceID)
+	}
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	switch op {
+	case "pause":
+		return "paused " + label + ": destination kept, not auto-reactivated (route-resume restarts, route-forget removes)"
+	case "resume":
+		return "resumed " + label + ": auto-reactivates when the peer advertises it"
+	}
+	return "forgot " + label + ": route, destination sender and entry removed"
 }

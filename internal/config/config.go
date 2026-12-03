@@ -533,7 +533,8 @@ type MediaLinkFeature struct {
 	// RememberedReceives are remote peer sources the user activated: the receiver auto-reactivates
 	// each one whenever the source PC advertises it again (restart/reconnect), so a set-up of
 	// remote webcam + VRChat Spout comes back by itself. Keyed by the peer's stable NodeID + the
-	// stable source ID ("spout:<name>"). An explicit Stop removes the entry.
+	// stable source ID ("spout:<name>"). An explicit Stop PAUSES the entry (kept, destination kept, not
+	// auto-reactivated); only an explicit Forget removes it.
 	RememberedReceives []RememberedReceive `json:"rememberedReceives,omitempty"`
 }
 
@@ -552,6 +553,35 @@ type RememberedReceive struct {
 	// MaxFPS caps the frame rate the sender is asked for (MetaRate hint). Additive, no version bump.
 	MaxKbps int `json:"maxKbps,omitempty"`
 	MaxFPS  int `json:"maxFps,omitempty"`
+	// Paused: explicit stop. Route ended, entry + destination sender kept (Resolume clip stays bound),
+	// NOT auto-reactivated until resumed (explicit start / ctl route-resume). Forget is separate.
+	Paused bool `json:"paused,omitempty"`
+}
+
+// FindReceive returns the remembered receive for (peer, sourceID).
+func (m MediaLinkFeature) FindReceive(peer, sourceID string) (RememberedReceive, bool) {
+	for _, r := range m.RememberedReceives {
+		if r.Peer == peer && r.SourceID == sourceID {
+			return r, true
+		}
+	}
+	return RememberedReceive{}, false
+}
+
+// SetReceivePaused pauses/resumes a remembered receive. Returns (changed, found).
+func (m *MediaLinkFeature) SetReceivePaused(peer, sourceID string, paused bool) (changed, found bool) {
+	for i := range m.RememberedReceives {
+		r := &m.RememberedReceives[i]
+		if r.Peer != peer || r.SourceID != sourceID {
+			continue
+		}
+		if r.Paused == paused {
+			return false, true
+		}
+		r.Paused = paused
+		return true, true
+	}
+	return false, false
 }
 
 // Per-source cap bounds (match the adaptive budget floor/ceiling and a sane fps range).
@@ -745,11 +775,16 @@ func (m MediaLinkFeature) ResolvedSenderMaxHeight() int {
 	return m.SenderMaxHeight
 }
 
-// RememberReceive adds (peer, sourceID) to the auto-reactivate set (idempotent). Returns true if it
-// changed the set (caller then persists).
+// RememberReceive adds (peer, sourceID) to the auto-reactivate set (idempotent); an explicit start of
+// a PAUSED entry resumes it. Returns true if it changed the set (caller then persists).
 func (m *MediaLinkFeature) RememberReceive(peer, sourceID, name string) bool {
-	for _, r := range m.RememberedReceives {
+	for i := range m.RememberedReceives {
+		r := &m.RememberedReceives[i]
 		if r.Peer == peer && r.SourceID == sourceID {
+			if r.Paused {
+				r.Paused = false
+				return true
+			}
 			return false
 		}
 	}

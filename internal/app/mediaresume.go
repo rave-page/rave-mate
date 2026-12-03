@@ -31,7 +31,8 @@ type rememberingReceives struct {
 	log     *logbus.Bus
 	cfg     *config.Config
 	save    func()
-	mu      sync.Mutex               // guards RememberedReceives writes + Save
+	mu      sync.Mutex               // guards RememberedReceives writes + Save + kick
+	kick    map[string]bool          // resumed keys: reconcile resets their backoff (bounded by the remembered set)
 	backoff map[string]*reoffBackoff // per (peer,source) re-offer backoff; reconcile-goroutine only (no lock)
 	// peerUp reports whether the peer link to a node is connected (nil = always). A down->up
 	// transition (link flap recovered) resets that peer's backoff so its remembered receives resume
@@ -145,8 +146,11 @@ func (r *rememberingReceives) StartReceive(peer, sourceID string) (string, error
 	return sess, nil
 }
 
+// StopReceive is the explicit STOP: the route ends, a remembered entry is PAUSED (kept, destination
+// sender kept so Resolume's clip stays bound, not auto-reactivated until resumed). Forget is separate
+// (ForgetReceive). A session of a non-remembered source is a plain stop.
 func (r *rememberingReceives) StopReceive(session string) {
-	// Resolve session -> (peer, sourceID) BEFORE the route is gone, so an explicit stop forgets it.
+	// Resolve session -> (peer, sourceID) BEFORE the route is gone.
 	var peer, sid string
 	for _, rc := range r.ReceiveControl.Receives() {
 		if rc.Session == session {
@@ -154,18 +158,103 @@ func (r *rememberingReceives) StopReceive(session string) {
 			break
 		}
 	}
-	r.ReceiveControl.StopReceive(session)
-	if peer == "" {
+	r.mu.Lock()
+	_, remembered := r.cfg.Features.MediaLink.FindReceive(peer, sid)
+	r.mu.Unlock()
+	if peer == "" || !remembered {
+		r.ReceiveControl.StopReceive(session)
 		return
 	}
+	r.pause(peer, sid, session)
+}
+
+// PauseRemembered pauses a remembered receive by key (ctl route-stop on an entry with no live session).
+func (r *rememberingReceives) PauseRemembered(peer, sourceID string) error {
 	r.mu.Lock()
-	changed := r.cfg.Features.MediaLink.ForgetReceive(peer, sid)
+	_, ok := r.cfg.Features.MediaLink.FindReceive(peer, sourceID)
+	r.mu.Unlock()
+	if !ok {
+		return errors.New("source is not remembered")
+	}
+	sess := ""
+	for _, rc := range r.ReceiveControl.Receives() {
+		if rc.Peer == peer && rc.SourceID == sourceID {
+			sess = rc.Session
+			break
+		}
+	}
+	r.pause(peer, sourceID, sess)
+	return nil
+}
+
+// pause ends the live session (if any) keeping its destination, and persists Paused.
+func (r *rememberingReceives) pause(peer, sid, session string) {
+	if session != "" {
+		if dc, ok := r.ReceiveControl.(mediaroute.DestinationControl); ok {
+			dc.PauseReceive(session)
+		} else {
+			r.ReceiveControl.StopReceive(session)
+		}
+	}
+	r.mu.Lock()
+	changed, _ := r.cfg.Features.MediaLink.SetReceivePaused(peer, sid, true)
 	r.mu.Unlock()
 	if changed {
 		r.save()
-		r.log.Info("mediaroute", "forgot remote source (explicit stop) - no longer auto-reactivated",
-			map[string]any{"peer": peer, "source": sid})
 	}
+	r.log.Info("mediaroute", "paused remote source (explicit stop) - entry + destination kept, not auto-reactivated; route-resume restarts, route-forget removes",
+		map[string]any{"peer": peer, "source": sid})
+}
+
+// ResumeReceive clears Paused; the next reconcile tick offers it at once (backoff reset).
+func (r *rememberingReceives) ResumeReceive(peer, sourceID string) error {
+	r.mu.Lock()
+	changed, found := r.cfg.Features.MediaLink.SetReceivePaused(peer, sourceID, false)
+	if found {
+		if r.kick == nil {
+			r.kick = map[string]bool{}
+		}
+		r.kick[peer+"\x00"+sourceID] = true
+	}
+	r.mu.Unlock()
+	if !found {
+		return errors.New("source is not remembered")
+	}
+	if changed {
+		r.save()
+		r.log.Info("mediaroute", "resumed remote source - auto-reactivates", map[string]any{"peer": peer, "source": sourceID})
+	}
+	return nil
+}
+
+// ForgetReceive is the explicit FORGET: ends any route, destroys the destination sender, removes the
+// remembered entry. Distinct from stop (pause).
+func (r *rememberingReceives) ForgetReceive(peer, sourceID string) error {
+	r.mu.Lock()
+	rec, ok := r.cfg.Features.MediaLink.FindReceive(peer, sourceID)
+	r.mu.Unlock()
+	if !ok {
+		return errors.New("source is not remembered")
+	}
+	dc, hasDC := r.ReceiveControl.(mediaroute.DestinationControl)
+	for _, rc := range r.ReceiveControl.Receives() {
+		if rc.Peer == peer && rc.SourceID == sourceID && (!hasDC || rec.Name == "") {
+			r.ReceiveControl.StopReceive(rc.Session) // destroys the kept sender
+		}
+	}
+	if hasDC && rec.Name != "" {
+		dc.ReleaseDestination(mediaroute.SenderName(rec.Name)) // closes the live route too (destroy)
+	}
+	r.mu.Lock()
+	changed := r.cfg.Features.MediaLink.ForgetReceive(peer, sourceID)
+	r.mu.Unlock()
+	r.clearHold(peer + "\x00" + sourceID)
+	if changed {
+		r.save()
+		r.log.Info("mediaroute", "forgot remote source (explicit forget) - route + destination sender removed",
+			map[string]any{"peer": peer, "source": sourceID, "name": rec.Name})
+	}
+	return nil
 }
 
 // sourceName resolves a display name for a remembered source (best-effort; "" if not advertised).
@@ -184,7 +273,13 @@ func (r *rememberingReceives) sourceName(peer, sourceID string) string {
 func (r *rememberingReceives) reconcile() {
 	r.mu.Lock()
 	wanted := append([]config.RememberedReceive(nil), r.cfg.Features.MediaLink.RememberedReceives...)
+	kicked := r.kick
+	r.kick = nil
 	r.mu.Unlock()
+	for k := range kicked {
+		b := r.backoffFor(k)
+		b.next, b.interval = time.Time{}, reoffBase
+	}
 	if len(wanted) == 0 {
 		return
 	}
@@ -217,6 +312,10 @@ func (r *rememberingReceives) reconcile() {
 	for _, w := range wanted {
 		key := w.Peer + "\x00" + w.SourceID
 		b := r.backoffFor(key)
+		if w.Paused {
+			r.clearHold(key)
+			continue // explicit stop: kept, never auto-reactivated until resumed
+		}
 		if active[key] {
 			r.clearHold(key)
 			r.noteLive(b, now) // live: arm the stable-reset timer; reset backoff once stable

@@ -318,3 +318,38 @@ func TestAffinityStaysOff(t *testing.T) {
 		t.Error("adapter affinity is default ON: the re-place is live-verified only between two IDENTICAL GPUs")
 	}
 }
+
+// Paused is additive: an old config (no field) loads unpaused; pause/resume round-trips; an explicit
+// re-remember resumes.
+func TestRememberedReceivePause(t *testing.T) {
+	var m MediaLinkFeature
+	if err := json.Unmarshal([]byte(`{"rememberedReceives":[{"peer":"p","sourceId":"s","name":"n","w":1280,"h":720,"fps":30}]}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := m.FindReceive("p", "s"); !ok || r.Paused {
+		t.Fatalf("legacy entry: %+v ok=%v", r, ok)
+	}
+	if ch, f := m.SetReceivePaused("p", "s", true); !ch || !f {
+		t.Fatal("pause must change")
+	}
+	if ch, _ := m.SetReceivePaused("p", "s", true); ch {
+		t.Fatal("re-pause must be a no-op")
+	}
+	if _, f := m.SetReceivePaused("x", "s", true); f {
+		t.Fatal("unknown entry must report not found")
+	}
+	b, _ := json.Marshal(m)
+	var back MediaLinkFeature
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := back.FindReceive("p", "s"); !r.Paused {
+		t.Fatal("paused must persist")
+	}
+	if !back.RememberReceive("p", "s", "n") {
+		t.Fatal("explicit remember of a paused entry must resume (change)")
+	}
+	if r, _ := back.FindReceive("p", "s"); r.Paused {
+		t.Fatal("still paused after explicit start")
+	}
+}
