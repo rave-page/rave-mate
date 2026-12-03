@@ -133,3 +133,42 @@ func TestClaimSkipsStaleRemembered(t *testing.T) {
 		}
 	}
 }
+
+// One remembered source -> one destination: a peer-side rename keeps the pinned sender name, both via
+// the remembered Dest (across restarts) and the in-process pin (rename inside one session).
+func TestRenamedSourceKeepsDestination(t *testing.T) {
+	renamed := medialink.SourceDesc{ID: "pw:spout2pw.VRChat.VRCSender1", Name: "Spout2PW (VRChat): VRCSender1",
+		Kind: medialink.KindVideo, Width: 8, Height: 4, FPS: 60}
+	// (a) remembered pin from config.
+	fr := newFakeRouter()
+	fr.adverts["cze9"] = advertWith(renamed, "hevc_vaapi")
+	cfg := config.MediaLinkFeature{RememberedReceives: []config.RememberedReceive{
+		{Peer: "cze9", SourceID: renamed.ID, Name: renamed.Name, Dest: "VRCSender1"}}}
+	m := New(Options{Log: logbus.New(16), Router: fr, Cfg: func() config.MediaLinkFeature { return cfg }, OpenSink: (&sinkFactory{}).open})
+	sess, err := m.StartReceive("cze9", renamed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc := m.Receives(); len(rc) != 1 || rc[0].Sender() != "rave-mate link VRCSender1" || rc[0].Name != renamed.Name {
+		t.Fatalf("remembered Dest not honoured: %+v", rc)
+	}
+	m.StopReceive(sess)
+	// (b) in-process pin: first name wins after a rename.
+	fr2 := newFakeRouter()
+	orig := renamed
+	orig.Name = "VRCSender1"
+	fr2.adverts["cze9"] = advertWith(orig, "hevc_vaapi")
+	m2 := New(Options{Log: logbus.New(16), Router: fr2, Cfg: func() config.MediaLinkFeature { return config.MediaLinkFeature{} }, OpenSink: (&sinkFactory{}).open})
+	s1, err := m2.StartReceive("cze9", orig.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2.StopReceive(s1)
+	fr2.adverts["cze9"] = advertWith(renamed, "hevc_vaapi")
+	if _, err := m2.StartReceive("cze9", orig.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rc := m2.Receives(); len(rc) != 1 || rc[0].Sender() != "rave-mate link VRCSender1" {
+		t.Fatalf("rename opened a second destination: %+v", rc)
+	}
+}

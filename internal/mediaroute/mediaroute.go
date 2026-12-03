@@ -107,10 +107,19 @@ type Receive struct {
 	Peer     string
 	SourceID string // remote source id (de-dup key: one receive per source)
 	SinkID   string
-	Name     string // remote source name
+	Name     string // remote source name (display; may change on the peer)
+	Dest     string // destination name: sender = "rave-mate link <Dest>" (stable alias; "" = Name)
 	Since    time.Time
 	Active   bool // route is LIVE in the router now (vs offered-but-not-up / ended-but-not-yet-GC'd)
 	EverUp   bool // route was LIVE at least once (distinguishes a still-establishing offer from a died route)
+}
+
+// Sender is the local destination sender name of this receive.
+func (r Receive) Sender() string {
+	if r.Dest != "" {
+		return linkPrefix + r.Dest
+	}
+	return linkPrefix + r.Name
 }
 
 // receiveEstablishGrace is how long an offered-but-not-yet-live receive is treated as IN-FLIGHT (do
@@ -179,6 +188,10 @@ type Manager struct {
 	// one of the two maps).
 	kept     map[string]bool
 	released map[string]bool
+	// dests pins each (peer, source)'s destination name at its first receive in this process, so a
+	// peer-side rename never opens a second sender (keyed peer\x00sourceID; capped at destsMax, past
+	// which the advert name is used unpinned).
+	dests map[string]string
 
 	// VRAM-pressure release of parked senders (pressure.go). pressureFloor = enter threshold (MB).
 	pressureFloor func() uint64
@@ -208,7 +221,7 @@ func New(o Options) *Manager {
 		newSharedSnd: o.NewSharedSender, openSource: o.OpenSource, openSink: o.OpenSink,
 		shared: map[string]medialink.SourceDesc{}, rates: map[string]*fpsObs{}, receives: map[string]Receive{},
 		parked: map[string]*parkedSink{}, stopping: map[string]bool{}, now: time.Now,
-		kept: map[string]bool{}, released: map[string]bool{},
+		kept: map[string]bool{}, released: map[string]bool{}, dests: map[string]string{},
 		holds: map[string]Hold{}, holdLog: map[string]time.Time{}, release: map[string]*releaseState{}, attempts: map[string]*attemptState{},
 		pending: map[string]Admission{}, claimAt: map[string]time.Time{}, keeper: o.Keeper,
 		kSinks: map[string]*keeperSink{}, srcCaps: map[string][2]int{},
@@ -543,7 +556,8 @@ func (m *Manager) StartReceive(peer, sourceID string) (string, error) {
 		return "", fmt.Errorf("mediaroute: source %q has no dimensions yet", desc.Name)
 	}
 	sinkID := "net:" + randID()
-	sender := linkPrefix + desc.Name
+	dest := m.destFor(peer, sourceID, desc.Name)
+	sender := linkPrefix + dest
 	w, h := desc.Width, desc.Height
 	// VRAM hold: admit BEFORE offering. Refusing only at sink open (after the answer) made the sender
 	// open capture + encoder every re-offer cycle for nothing (live: `vaapi-native encode engaged` then
@@ -584,11 +598,43 @@ func (m *Manager) StartReceive(peer, sourceID string) (string, error) {
 	}
 	m.mu.Lock()
 	m.receives[session] = Receive{Session: session, Peer: peer, SourceID: sourceID, SinkID: sinkID,
-		Name: desc.Name, Since: time.Now()}
+		Name: desc.Name, Dest: dest, Since: time.Now()}
 	m.mu.Unlock()
 	m.log.Info(source, "receive offered", map[string]any{"peer": peer, "source": desc.Name,
 		"session": session, "sender": sender})
 	return session, nil
+}
+
+// destsMax bounds the in-process destination pins (far above any real received-source count).
+const destsMax = 256
+
+// destFor resolves the stable destination name of (peer, sourceID): the remembered pin (cfg), else the
+// first name this process used, else the advert name (pinned now). A rename then reuses the existing
+// sender: one remembered source -> one "rave-mate link ..." sender.
+func (m *Manager) destFor(peer, sourceID, advertName string) string {
+	key := peer + "\x00" + sourceID
+	var pinned string
+	if m.cfg != nil {
+		if r, ok := m.cfg().FindReceive(peer, sourceID); ok {
+			pinned = r.DestName()
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if pinned == "" {
+		pinned = m.dests[key]
+	}
+	if pinned == "" {
+		pinned = advertName
+	}
+	if _, ok := m.dests[key]; ok || len(m.dests) < destsMax {
+		m.dests[key] = pinned
+	}
+	if pinned != advertName {
+		m.log.Debug(source, "source renamed on the peer - keeping its existing destination sender", map[string]any{
+			"peer": peer, "source": sourceID, "advertName": advertName, "sender": linkPrefix + pinned})
+	}
+	return pinned
 }
 
 // offerOptions builds a receive Offer's options. Adaptive budget: in auto mode the Offer carries the
@@ -685,7 +731,7 @@ func (m *Manager) StopReceive(session string) {
 	delete(m.receives, session)
 	var destroyNow medialink.Sink
 	if ok {
-		name := linkPrefix + r.Name
+		name := r.Sender()
 		if p, parked := m.parked[name]; parked {
 			delete(m.parked, name)
 			destroyNow = p.inner
@@ -715,7 +761,7 @@ func (m *Manager) PauseReceive(session string) {
 	r, ok := m.receives[session]
 	delete(m.receives, session)
 	if ok {
-		name := linkPrefix + r.Name
+		name := r.Sender()
 		m.kept[name] = true
 		delete(m.released, name)
 		delete(m.stopping, name)
@@ -727,7 +773,7 @@ func (m *Manager) PauseReceive(session string) {
 	m.router.CloseRoute(session) // keptSink.Close parks the sender (claimed via kept)
 	if ok {
 		m.router.UnregisterSink(r.SinkID)
-		m.log.Info(source, "receive paused - destination sender kept", map[string]any{"session": session, "sender": linkPrefix + r.Name})
+		m.log.Info(source, "receive paused - destination sender kept", map[string]any{"session": session, "sender": r.Sender()})
 	}
 }
 
@@ -741,7 +787,7 @@ func (m *Manager) ReleaseDestination(sender string) {
 	m.mu.Lock()
 	var sessions []Receive
 	for sess, r := range m.receives {
-		if linkPrefix+r.Name == sender {
+		if r.Sender() == sender {
 			sessions = append(sessions, r)
 			delete(m.receives, sess)
 		}
@@ -1119,7 +1165,7 @@ func (m *Manager) rememberedLocked(name string) bool {
 		return false
 	}
 	for _, r := range m.cfg().RememberedReceives {
-		if r.Name != "" && linkPrefix+r.Name == name {
+		if r.DestName() != "" && linkPrefix+r.DestName() == name {
 			return true
 		}
 	}
@@ -1145,15 +1191,15 @@ func (m *Manager) claimRemembered() {
 	}
 	now := m.now()
 	for _, r := range cfg.RememberedReceives {
-		if r.Name == "" || r.W <= 0 || r.H <= 0 {
+		if r.DestName() == "" || r.W <= 0 || r.H <= 0 {
 			continue
 		}
-		name := linkPrefix + r.Name
+		name := linkPrefix + r.DestName()
 		m.mu.Lock()
 		_, parked := m.parked[name]
 		busy := false
 		for _, rc := range m.receives {
-			if rc.Name == r.Name && rc.Peer == r.Peer {
+			if rc.Sender() == name && rc.Peer == r.Peer {
 				busy = true // a route owns (or is opening) this destination
 				break
 			}

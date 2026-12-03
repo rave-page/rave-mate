@@ -246,12 +246,12 @@ func (r *rememberingReceives) ForgetReceive(peer, sourceID string) error {
 	}
 	dc, hasDC := r.ReceiveControl.(mediaroute.DestinationControl)
 	for _, rc := range r.ReceiveControl.Receives() {
-		if rc.Peer == peer && rc.SourceID == sourceID && (!hasDC || rec.Name == "") {
+		if rc.Peer == peer && rc.SourceID == sourceID && (!hasDC || rec.DestName() == "") {
 			r.ReceiveControl.StopReceive(rc.Session) // destroys the kept sender
 		}
 	}
-	if hasDC && rec.Name != "" {
-		dc.ReleaseDestination(mediaroute.SenderName(rec.Name)) // closes the live route too (destroy)
+	if hasDC && rec.DestName() != "" {
+		dc.ReleaseDestination(mediaroute.SenderName(rec.DestName())) // closes the live route too (destroy)
 	}
 	r.mu.Lock()
 	changed := r.cfg.Features.MediaLink.ForgetReceive(peer, sourceID)
@@ -432,8 +432,8 @@ func (r *rememberingReceives) trackSeen(wanted []config.RememberedReceive, avail
 	r.mu.Unlock()
 	dc, hasDC := r.ReceiveControl.(mediaroute.DestinationControl)
 	for i, x := range release {
-		if hasDC && x.Name != "" {
-			dc.ReleaseDestination(mediaroute.SenderName(x.Name))
+		if hasDC && x.DestName() != "" {
+			dc.ReleaseDestination(mediaroute.SenderName(x.DestName()))
 		}
 		r.log.Warn("mediaroute", "remembered receive superseded - its peer is gone and the address is answered by another paired node; destination released, entry kept (ctl route-forget removes it; it resumes if the old peer returns)",
 			map[string]any{"peer": x.Peer, "source": x.SourceID, "name": x.Name, "successor": succOf[i]})

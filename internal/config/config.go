@@ -542,7 +542,11 @@ type MediaLinkFeature struct {
 type RememberedReceive struct {
 	Peer     string `json:"peer"`           // remote node id (stable)
 	SourceID string `json:"sourceId"`       // stable source id ("spout:<name>")
-	Name     string `json:"name,omitempty"` // display only; also names the republish sender ("rave-mate link <Name>")
+	Name     string `json:"name,omitempty"` // display (follows the peer's advert name)
+	// Dest pins the republish destination ("rave-mate link <Dest>") at first remember, so a peer-side
+	// rename (e.g. "VRCSender1" -> "Spout2PW (VRChat): VRCSender1") keeps ONE sender in Resolume
+	// instead of opening a second. "" (pre-2026-12-04 config) = Name; pinned before Name first changes.
+	Dest string `json:"dest,omitempty"`
 	// Nominal geometry of the source (the advert's real size, NOT the coded size): lets the receiver
 	// claim its destination at start, before the first advert (VRAM_FULL_CARD_POLICY 1a). 0 = unknown.
 	W   int `json:"w,omitempty"`
@@ -623,6 +627,14 @@ func (m *MediaLinkFeature) SetSuperseded(peer, successor string) bool {
 		}
 	}
 	return changed
+}
+
+// DestName is the destination name suffix: Dest, else Name (legacy entry).
+func (r RememberedReceive) DestName() string {
+	if r.Dest != "" {
+		return r.Dest
+	}
+	return r.Name
 }
 
 // FindReceive returns the remembered receive for (peer, sourceID).
@@ -707,6 +719,9 @@ func (m *MediaLinkFeature) SetRememberedGeometry(peer, sourceID, name string, w,
 		}
 		r.W, r.H, r.FPS = w, h, fps
 		if name != "" {
+			if r.Dest == "" && r.Name != "" && r.Name != name {
+				r.Dest = r.Name // pin the existing destination before the display name follows a rename
+			}
 			r.Name = name
 		}
 		return true
@@ -855,7 +870,7 @@ func (m *MediaLinkFeature) RememberReceive(peer, sourceID, name string) bool {
 			return false
 		}
 	}
-	m.RememberedReceives = append(m.RememberedReceives, RememberedReceive{Peer: peer, SourceID: sourceID, Name: name})
+	m.RememberedReceives = append(m.RememberedReceives, RememberedReceive{Peer: peer, SourceID: sourceID, Name: name, Dest: name})
 	return true
 }
 

@@ -571,7 +571,7 @@ func (u *UI) peerRecvState(resolve func(string) string) peerRecvSt {
 	st := peerRecvSt{Show: true, Head: i18n.T("peers.receiveVideo")}
 	receiving := map[string]bool{}
 	for _, r := range recvs {
-		receiving[r.Peer+"\x00"+r.Name] = true
+		receiving[r.Peer+"\x00"+r.SourceID] = true // by id: a renamed source is still the same receive
 		kbps, fps := u.sourceCaps(r.Peer, r.SourceID)
 		st.Rows = append(st.Rows, peerRecvRowSt{
 			Mark: "◂ ",
@@ -586,7 +586,7 @@ func (u *UI) peerRecvState(resolve func(string) string) peerRecvSt {
 		st.Note = i18n.T("peers.capsNote")
 	}
 	for _, s := range srcs {
-		if receiving[s.Peer+"\x00"+s.Desc.Name] {
+		if receiving[s.Peer+"\x00"+s.Desc.ID] {
 			continue
 		}
 		st.Rows = append(st.Rows, peerRecvRowSt{

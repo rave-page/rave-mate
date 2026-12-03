@@ -135,7 +135,7 @@ func (m *Manager) checkKeeper() {
 		}
 		var sessions []string
 		for sess, r := range m.receives {
-			if linkPrefix+r.Name == n {
+			if r.Sender() == n {
 				sessions = append(sessions, sess)
 			}
 		}

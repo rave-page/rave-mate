@@ -399,3 +399,21 @@ func TestMarkPeerSeenAndSuperseded(t *testing.T) {
 		t.Fatalf("SupersededBy not cleared: %+v", r)
 	}
 }
+
+// Dest pins the destination: new entries pin at remember; a legacy entry (no Dest) pins its old Name
+// before the display name follows a peer-side rename.
+func TestRememberedDestPinnedOnRename(t *testing.T) {
+	var m MediaLinkFeature
+	m.RememberReceive("p", "s", "VRCSender1")
+	if r, _ := m.FindReceive("p", "s"); r.Dest != "VRCSender1" {
+		t.Fatalf("new entry not pinned: %+v", r)
+	}
+	legacy := MediaLinkFeature{RememberedReceives: []RememberedReceive{{Peer: "p", SourceID: "s", Name: "VRCSender1", W: 3840, H: 2160, FPS: 60}}}
+	if !legacy.SetRememberedGeometry("p", "s", "Spout2PW (VRChat): VRCSender1", 3840, 2160, 60) {
+		t.Fatal("rename must change")
+	}
+	r, _ := legacy.FindReceive("p", "s")
+	if r.Name != "Spout2PW (VRChat): VRCSender1" || r.DestName() != "VRCSender1" {
+		t.Fatalf("legacy rename: %+v", r)
+	}
+}

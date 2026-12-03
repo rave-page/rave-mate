@@ -96,7 +96,7 @@ func (m *Manager) relievePressure() {
 	busy := map[string]bool{}
 	for _, r := range m.receives {
 		if r.Occupied(now) {
-			busy[linkPrefix+r.Name] = true
+			busy[r.Sender()] = true
 		}
 	}
 	var cand []victim
