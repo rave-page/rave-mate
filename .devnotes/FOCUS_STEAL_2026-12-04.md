@@ -50,13 +50,56 @@ Defects fixed: `ui/view_settings_rekordbox.go:185` python.exe (Fyne only), `webc
 Conclusion: no console-flash source on the default Windows path. fpcalc exit 2 (~7/min) is a separate
 failure (bad input/segment), not a focus source.
 
-## Most likely cause on the rig
+## Rig evidence 2026-12-03: relaunch path did NOT fire
 
-Repeated daemon relaunches (GPU hung-window recovery during VRAM saturation, or guardian crash restart)
-each foregrounding the new window. DJ input is MIDI, not keyboard/mouse, so Windows' foreground lock
-(ForegroundLockTimeout, ~200 s since last kbd/mouse input) does not protect Traktor.
+Rig log (b479, one process 22:48:59-23:53:39, set 22:57-23:57): ONE `[app] starting`, no `gpuwatch`
+relaunch, no "webview child restarted", `guardian_restarts.json` last entry July, one webview child
+(visual hosting). The relaunch/startup fix above is correct but is NOT the 2026-12-03 cause. Focus was
+taken inside one running instance with one shell child.
+
+## Single-instance pass (2026-12-04)
+
+| # | Candidate | Verdict | Evidence |
+|---|---|---|---|
+| 1 | WebView2 re-navigation | RULED OUT | full `doc` (NavigateToString, `winshell.zig:1611`) only from `UI.reattach` (`webui/ui.go:542`) = child restart, which did not happen; all refreshes (tickers, toasts, MIDI, now-playing) are `eval_js` |
+| 1 | MoveFocus | RULED OUT as cause | only in `wm_activate` when already active (`winshell.zig:1683`) |
+| 1 | put_IsVisible / NotifyParentWindowPositionChanged | RULED OUT | `boundsToClient` (`:1298`) via `resizeWidget` on WM_SIZE + init + DPI change; `.resize` UiMsg only from `ctl resize` (`webui/control.go:173`); NotifyParent... only in WM_SIZE (`:1699`) |
+| 1 | visual hosting input | RULED OUT | `SendMouseInput` (`:1567`) only forwards real mouse messages; SetCapture only on button-down on our window; no SetFocus on host HWND anywhere |
+| 1 | page JS focus | RULED OUT | `.focus()` only in ctl `__tap` (`webui/shell.go:478`) + user-opened SmartSelect (`smartselect.go:261`); focus inside a page cannot activate an inactive top-level; no alert/confirm/prompt/window.open/getUserMedia in the page |
+| 2 | `[notify]` (GPU memory x3) | RULED OUT | `UI.Notify` = in-page toast eval (`ui.go:847`) + `sysnotify.Send` (`ui.go:312`) -> tray balloon `Shell_NotifyIcon NIM_MODIFY NIF_INFO` (`tray/tray_windows.go:287`); no window created, no click handler (only NIN_BALLOONUSERCLICK runs one, `:317`) |
+| 3 | automation runs / scheduler | RULED OUT | steps rename/trim/transcode/move/copy/delete run on hidden workers (spawn gate); no Notify/Show/dialog in `internal/automation`; recorder/overlay/now-playing writers are file/HTTP only |
+| 4 | SetFocus/SetActiveWindow/AttachThreadInput/keybd_event/SendInput/BringWindowToTop/AllowSetForegroundWindow | RULED OUT | none in Go or Zig; SetForegroundWindow only tray menu (`tray_windows.go:374`, right-click) + `showWindow`/`.show` (user path); MIDI uimap (`webui/midibind.go:28`) only posts page acts, never Show |
+| 5 | own child windows | RULED OUT (low residual) | keeper GUI subsystem, no window; enc/vfx console + CREATE_NO_WINDOW; vfx GL window never shown; feature children create no top-level windows except SpoutLibrary's hidden GL window (never shown; UNKNOWN only in that it is third-party code) |
+| - | WebView2 runtime internals (msedgewebview2.exe GPU-process loss under VRAM pressure - three "GPU memory nearly full" toasts that hour) | UNKNOWN | not observable from code; new log line will show it |
+| - | something outside rave-mate (Windows, LoopBe/Traktor, OBS, Resolume) activating our window, or the user clicking it | UNKNOWN | new log line distinguishes user vs programmatic |
+
+No activation source found in rave-mate code for a single running instance.
+
+## Evidence capture (commit 784504c5)
+
+`native/zigui/src/shell/focuslog.zig` + `winshell.zig` `logFocus`: every gain of activation (WM_ACTIVATE,
+with WM_ACTIVATEAPP's thread->pid as fallback) or keyboard focus without activation (WM_SETFOCUS) logs
+`focus: rave-mate window activate (<cause>) from hwnd=.. pid=.. exe=.. lastUi=<UiMsg tag>@<age>ms
+ourInput=<age>ms sysInput=<age>ms suppressed=N` to the rave-mate log (source `webui`, proc `webview`).
+Cause: `user_click` (mouse/key/WM_MOUSEACTIVATE on our window <= 200 ms), `user_input` (any system
+input <= 200 ms, e.g. Alt-Tab), `no_user_input` (WARN - programmatic). 1 line/s, rest counted.
+
+Next occurrence: grep the log for `focus: rave-mate window`. `no_user_input` + `lastUi=show+activate`
+= daemon show; `no_user_input` + other lastUi = external/WebView2; `user_click` = a click on the window.
+Note: MIDI input is not keyboard/mouse - a MIDI-only set shows sysInput ages in seconds.
+
+## Previously suspected (startup / relaunch)
+
+
+Daemon relaunches (GPU hung-window recovery, guardian crash restart) each foregrounded the new
+window - fixed, but rig log shows none fired on 2026-12-03. DJ input is MIDI, not keyboard/mouse, so
+Windows' foreground lock (~200 s since last kbd/mouse input) does not protect Traktor from ANY
+programmatic activation.
 
 ## Unverified (needs the rig)
+
+- Focus log never ran against a live window (compiled + unit-tested only); first occurrence on a
+  build containing 784504c5 settles the cause.
 
 - No live focus test possible here. Owner should observe: during a set, rave-mate never becomes the
   active window (Traktor keeps keyboard shortcuts) even across a crash/GPU/update relaunch; a relaunched
