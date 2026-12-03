@@ -12,6 +12,14 @@ import (
 
 // Linux: a systemd *user* unit (~/.config/systemd/user) - no root needed, runs in the
 // user session. UNTESTED on the Windows dev host; the unit + systemctl calls are standard.
+// Written ONLY by an explicit install (CLI / Settings button), never on start. When an admin
+// unit of the same name exists (infra-managed hosts), install/uninstall refuse (unitguard.go).
+
+// adminUnitDirs are the systemd user-unit dirs owned by the admin / package manager.
+var adminUnitDirs = []string{"/etc/systemd/user", "/usr/local/lib/systemd/user", "/usr/lib/systemd/user"}
+
+// StopHint is the command that stops the background service.
+func StopHint() string { return "systemctl --user stop " + Name + ".service" }
 
 func unitPath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -28,6 +36,9 @@ func Install() error {
 	}
 	p, err := unitPath()
 	if err != nil {
+		return err
+	}
+	if err := checkUserUnit(adminUnitDirs, p); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -62,11 +73,14 @@ WantedBy=default.target
 }
 
 func Uninstall() error {
-	_ = exec.Command("systemctl", "--user", "disable", "--now", Name+".service").Run()
 	p, err := unitPath()
 	if err != nil {
 		return err
 	}
+	if err := checkUserUnit(adminUnitDirs, p); err != nil {
+		return err // disable --now would stop the admin unit
+	}
+	_ = exec.Command("systemctl", "--user", "disable", "--now", Name+".service").Run()
 	_ = os.Remove(p)
 	_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
 	return nil
@@ -77,6 +91,9 @@ func Status() (string, error) {
 	s := strings.TrimSpace(string(out))
 	if s == "" {
 		return "not installed", nil
+	}
+	if p, err := unitPath(); err == nil {
+		s += shadowNote(adminUnitDirs, p)
 	}
 	return s, nil
 }

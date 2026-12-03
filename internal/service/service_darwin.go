@@ -14,6 +14,9 @@ import (
 // KeepAlive restarts on crash. UNTESTED on the Windows dev host; the plist + launchctl
 // calls are standard.
 
+// StopHint is the command that stops the background service.
+func StopHint() string { return "launchctl unload ~/Library/LaunchAgents/" + Label + ".plist" }
+
 func plistPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
