@@ -17,6 +17,7 @@ import (
 	"rave.page/mate/internal/logbus"
 	"rave.page/mate/internal/rekordboxdb"
 	"rave.page/mate/internal/session"
+	"rave.page/mate/internal/sysexec"
 )
 
 // proDjLinkCard toggles the passive Pro DJ Link listener (Pioneer CDJ/XDJ now-playing).
@@ -183,6 +184,7 @@ func extractRekordboxKey(ctx context.Context, log *logbus.Bus) (string, error) {
 
 	run := func(args ...string) (string, string, error) {
 		cmd := exec.CommandContext(ctx, py, args...)
+		sysexec.Hide(cmd) // python.exe is a console app
 		var out, errb strings.Builder
 		cmd.Stdout, cmd.Stderr = &out, &errb
 		err := cmd.Run()

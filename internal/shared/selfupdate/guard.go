@@ -215,7 +215,7 @@ func (s *Staged) Probe(ctx context.Context, want int) error {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	var out capBuf
-	cmd := exec.CommandContext(ctx, s.tmp, "version")
+	cmd := exec.CommandContext(ctx, s.tmp, "version") // spawn:visible - own windowsgui exe, no console; Linux-only caller
 	cmd.Stdout, cmd.Stderr = &out, &out
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()

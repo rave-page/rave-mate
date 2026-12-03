@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"rave.page/mate/internal/sysexec"
 )
 
 // Linux enumeration (V4L2). Same shape as the dshow path: a device is addressed by its friendly
@@ -108,7 +110,9 @@ func enumerateV4L2(ctx context.Context, ffmpeg string) []DeviceInfo {
 func runStdout(ctx context.Context, bin string, args ...string) string {
 	cctx, cancel := context.WithTimeout(ctx, enumTimeout/2)
 	defer cancel()
-	b, _ := exec.CommandContext(cctx, bin, args...).Output()
+	cmd := exec.CommandContext(cctx, bin, args...)
+	sysexec.Hide(cmd)
+	b, _ := cmd.Output()
 	return string(b)
 }
 

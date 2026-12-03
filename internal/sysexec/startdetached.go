@@ -14,7 +14,7 @@ func StartDetached(path string, args []string, workDir string) error {
 	if path == "" {
 		return fmt.Errorf("sysexec: empty path")
 	}
-	c := exec.Command(path, args...)
+	c := exec.Command(path, args...) // spawn:visible - deliberate GUI app (re)launch (crash-recovery automation)
 	c.Dir = workDir
 	if err := c.Start(); err != nil {
 		return err
