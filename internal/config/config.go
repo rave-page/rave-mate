@@ -556,6 +556,73 @@ type RememberedReceive struct {
 	// Paused: explicit stop. Route ended, entry + destination sender kept (Resolume clip stays bound),
 	// NOT auto-reactivated until resumed (explicit start / ctl route-resume). Forget is separate.
 	Paused bool `json:"paused,omitempty"`
+	// LastSeen (unix s): last time the peer link was up or the source advertised. Stamped at
+	// RememberedSeenStep granularity; 0 (pre-2026-12-04 config) = untracked, stamped on first reconcile.
+	LastSeen int64 `json:"lastSeen,omitempty"`
+	// SupersededBy: the peer's address is answered by this OTHER paired node id (reinstall / new
+	// identity, peerlink.Succession) while Peer is unreachable. Destination not claimed; cleared when
+	// Peer is seen again. Entry kept (dual-boot safe) until forgotten.
+	SupersededBy string `json:"supersededBy,omitempty"`
+}
+
+// Stale-entry policy. RememberedStaleAfter: a remembered receive whose peer has not been seen this long
+// is not pre-claimed at start (no blank Resolume sender for a gone identity); it still auto-reactivates
+// if the peer returns. 14 d keeps a weekly-set rig pre-claimed; the 2026-12-03 dead identity was 22 d.
+const (
+	RememberedStaleAfter = 14 * 24 * time.Hour
+	RememberedSeenStep   = 10 * time.Minute
+)
+
+// Stale reports whether the entry's destination must not be pre-claimed: superseded, or its peer not
+// seen for RememberedStaleAfter. Untracked (LastSeen 0) is never stale by age.
+func (r RememberedReceive) Stale(now time.Time) bool {
+	if r.SupersededBy != "" {
+		return true
+	}
+	return r.LastSeen > 0 && now.Sub(time.Unix(r.LastSeen, 0)) > RememberedStaleAfter
+}
+
+// MarkPeerSeen stamps LastSeen (RememberedSeenStep granularity) and clears SupersededBy on every entry
+// of peer. Returns true if anything changed (caller persists).
+func (m *MediaLinkFeature) MarkPeerSeen(peer string, now time.Time) bool {
+	changed := false
+	for i := range m.RememberedReceives {
+		r := &m.RememberedReceives[i]
+		if r.Peer != peer {
+			continue
+		}
+		if r.SupersededBy != "" {
+			r.SupersededBy, changed = "", true
+		}
+		if now.Sub(time.Unix(r.LastSeen, 0)) >= RememberedSeenStep {
+			r.LastSeen, changed = now.Unix(), true
+		}
+	}
+	return changed
+}
+
+// TrackUnseen stamps LastSeen=now on entries never tracked (LastSeen 0): the age clock starts at the
+// first reconcile after upgrade. Returns true if anything changed.
+func (m *MediaLinkFeature) TrackUnseen(now time.Time) bool {
+	changed := false
+	for i := range m.RememberedReceives {
+		if m.RememberedReceives[i].LastSeen == 0 {
+			m.RememberedReceives[i].LastSeen, changed = now.Unix(), true
+		}
+	}
+	return changed
+}
+
+// SetSuperseded records the successor node of every entry of peer. Returns true if it changed.
+func (m *MediaLinkFeature) SetSuperseded(peer, successor string) bool {
+	changed := false
+	for i := range m.RememberedReceives {
+		r := &m.RememberedReceives[i]
+		if r.Peer == peer && r.SupersededBy != successor {
+			r.SupersededBy, changed = successor, true
+		}
+	}
+	return changed
 }
 
 // FindReceive returns the remembered receive for (peer, sourceID).

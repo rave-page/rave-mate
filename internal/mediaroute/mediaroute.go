@@ -1165,6 +1165,15 @@ func (m *Manager) claimRemembered() {
 		}
 		m.claimAt[name] = now
 		m.mu.Unlock()
+		if r.Stale(now) {
+			// Gone/superseded identity: no blank sender in Resolume for it (incident 2026-12-03). The
+			// route still opens one on demand if the peer returns and advertises the source.
+			if !tried {
+				m.log.Info(source, "remembered destination NOT claimed - peer stale (superseded or unseen); a route recreates it if the peer returns",
+					map[string]any{"sender": name, "peer": r.Peer, "supersededBy": r.SupersededBy, "lastSeen": r.LastSeen})
+			}
+			continue
+		}
 		a := Admission{Allow: true, Reason: "adopt keeper-hosted destination"}
 		if !m.keeperHas(name) {
 			m.mu.Lock()

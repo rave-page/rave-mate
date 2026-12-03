@@ -272,3 +272,45 @@ func TestForgetReleasesDestination(t *testing.T) {
 		t.Fatal("forget of an unknown entry must error")
 	}
 }
+
+// Identity succession (defects 1+2): an unreachable remembered peer whose address is answered by
+// another paired node is marked superseded (persisted) and its destination released ONCE; the entry is
+// kept; the old identity returning clears it. lastSeen is stamped while the peer is up.
+func TestSupersededReleasesDestinationOnce(t *testing.T) {
+	f := &fakeRecv{}
+	rr := newRR(f,
+		config.RememberedReceive{Peer: "f949", SourceID: "spout:VRCSender1", Name: "VRCSender1", W: 3840, H: 2160},
+		config.RememberedReceive{Peer: "cze9", SourceID: "webcam", Name: "Webcam HD Pro Webcam C920"})
+	now := time.Unix(2_000_000_000, 0)
+	rr.clock = func() time.Time { return now }
+	up := map[string]bool{"cze9": true}
+	rr.peerUp = func(n string) bool { return up[n] }
+	succ := map[string]string{}
+	rr.successor = func(n string) (string, bool) { s, ok := succ[n]; return s, ok }
+
+	rr.reconcile()
+	ml := &rr.cfg.Features.MediaLink
+	if r, _ := ml.FindReceive("cze9", "webcam"); r.LastSeen != now.Unix() {
+		t.Fatalf("up peer not stamped: %+v", r)
+	}
+	if len(f.released) != 0 {
+		t.Fatal("released without a successor")
+	}
+	succ["f949"] = "cze9"
+	for i := 0; i < 3; i++ {
+		now = now.Add(time.Second)
+		rr.reconcile()
+	}
+	if r, ok := ml.FindReceive("f949", "spout:VRCSender1"); !ok || r.SupersededBy != "cze9" || !r.Stale(now) {
+		t.Fatalf("superseded entry: %+v ok=%v", r, ok)
+	}
+	if len(f.released) != 1 || f.released[0] != "rave-mate link VRCSender1" {
+		t.Fatalf("destination must be released exactly once: %v", f.released)
+	}
+	// The old identity returns (dual boot): superseded cleared, entry intact.
+	up["f949"] = true
+	rr.reconcile()
+	if r, _ := ml.FindReceive("f949", "spout:VRCSender1"); r.SupersededBy != "" {
+		t.Fatalf("returning peer must clear SupersededBy: %+v", r)
+	}
+}

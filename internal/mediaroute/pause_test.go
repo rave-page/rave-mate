@@ -104,3 +104,32 @@ func TestReleaseDestinationLiveRouteDestroys(t *testing.T) {
 		t.Fatalf("live release: closed=%d parked=%d receives=%d", sf.sinks[0].closed, np, nr)
 	}
 }
+
+// A stale remembered receive (superseded identity, or peer unseen > RememberedStaleAfter) gets NO
+// destination at start: the 2026-12-03 permanent blank "rave-mate link VRCSender1" in Resolume.
+func TestClaimSkipsStaleRemembered(t *testing.T) {
+	now := time.Unix(11_000_000, 0)
+	cases := []struct {
+		name  string
+		r     config.RememberedReceive
+		claim bool
+	}{
+		{"legacy untracked", config.RememberedReceive{}, true},
+		{"fresh", config.RememberedReceive{LastSeen: now.Add(-time.Hour).Unix()}, true},
+		{"unseen 22d", config.RememberedReceive{LastSeen: now.Add(-22 * 24 * time.Hour).Unix()}, false},
+		{"superseded", config.RememberedReceive{LastSeen: now.Unix(), SupersededBy: "cze9"}, false},
+		{"paused keeps its destination", config.RememberedReceive{Paused: true, LastSeen: now.Unix()}, true},
+	}
+	for _, c := range cases {
+		sf := &sinkFactory{shared: true}
+		r := c.r
+		r.Peer, r.SourceID, r.Name, r.W, r.H, r.FPS = "f949", "spout:VRCSender1", "VRCSender1", 64, 48, 60
+		cfg := &config.MediaLinkFeature{RememberedReceives: []config.RememberedReceive{r}}
+		allow, at := true, now
+		m := claimManager(sf, cfg, &allow, &at)
+		m.claimRemembered()
+		if got := sf.opens == 1; got != c.claim {
+			t.Errorf("%s: claimed=%v want %v", c.name, got, c.claim)
+		}
+	}
+}

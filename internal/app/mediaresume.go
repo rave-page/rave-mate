@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +40,13 @@ type rememberingReceives struct {
 	// at once instead of after up to reoffCap. reconcile-goroutine only.
 	peerUp func(node string) bool
 	wasUp  map[string]bool
+	// successor reports peerlink identity succession (nil = none): the remembered peer's address is now
+	// answered by another TRUSTED, connected node (peerlink.Manager.Successor).
+	successor func(node string) (string, bool)
+	// staleRel: keys whose destination was released this session for succession (reconcile-goroutine
+	// only; bounded by the remembered set).
+	staleRel map[string]bool
+	clock    func() time.Time // nil = time.Now (fake clock in tests)
 	// holds: VRAM-held remembered receives (key peer\x00source) with the numbers the media plane sent back
 	// in the held error (ctl routes / encoder-scan). Bounded by the remembered set; holdMu since ctl reads.
 	holdMu sync.Mutex
@@ -283,7 +291,7 @@ func (r *rememberingReceives) reconcile() {
 	if len(wanted) == 0 {
 		return
 	}
-	now := time.Now()
+	now := r.now()
 	r.resetOnReconnect(wanted)
 	active := map[string]bool{}
 	for _, rc := range r.ReceiveControl.Receives() {
@@ -306,9 +314,15 @@ func (r *rememberingReceives) reconcile() {
 		}
 		r.mu.Unlock()
 	}
+	if r.trackSeen(wanted, avail, now) {
+		geomChanged = true
+	}
 	if geomChanged {
 		r.save()
 	}
+	r.mu.Lock()
+	wanted = append(wanted[:0], r.cfg.Features.MediaLink.RememberedReceives...) // seen/superseded updates
+	r.mu.Unlock()
 	for _, w := range wanted {
 		key := w.Peer + "\x00" + w.SourceID
 		b := r.backoffFor(key)
@@ -348,6 +362,83 @@ func (r *rememberingReceives) reconcile() {
 		r.log.Info("mediaroute", "auto-reactivated remembered remote source", map[string]any{
 			"peer": w.Peer, "source": w.SourceID, "name": w.Name})
 	}
+}
+
+func (r *rememberingReceives) now() time.Time {
+	if r.clock != nil {
+		return r.clock()
+	}
+	return time.Now()
+}
+
+// up reports whether a peer link is connected (no peerUp seam = assume up).
+func (r *rememberingReceives) up(peer string) bool { return r.peerUp == nil || r.peerUp(peer) }
+
+// trackSeen stamps LastSeen for peers that are up / advertising and records identity succession for
+// unreachable peers whose address is answered by another paired node: the entry is marked superseded
+// (persisted -> not claimed at the next start) and its destination is released now, once (the blank
+// "rave-mate link <name>" Resolume showed for the 2026-12-03 dead identity). Entries are never deleted
+// here - a dual-boot box returning with the old identity clears SupersededBy. Returns true if cfg changed.
+func (r *rememberingReceives) trackSeen(wanted []config.RememberedReceive, avail map[string]bool, now time.Time) bool {
+	var release []config.RememberedReceive // destinations to release, outside r.mu (media-child RPC)
+	var succOf []string
+	r.mu.Lock()
+	ml := &r.cfg.Features.MediaLink
+	changed := ml.TrackUnseen(now)
+	advertising := map[string]bool{}
+	for k := range avail {
+		peer, _, _ := strings.Cut(k, "\x00")
+		advertising[peer] = true
+	}
+	done := map[string]bool{}
+	for _, w := range wanted {
+		if done[w.Peer] {
+			continue
+		}
+		done[w.Peer] = true
+		if r.up(w.Peer) || advertising[w.Peer] {
+			if ml.MarkPeerSeen(w.Peer, now) {
+				changed = true
+			}
+			for _, x := range wanted {
+				if x.Peer == w.Peer {
+					delete(r.staleRel, x.Peer+"\x00"+x.SourceID)
+				}
+			}
+			continue
+		}
+		if r.successor == nil {
+			continue
+		}
+		nw, ok := r.successor(w.Peer)
+		if !ok {
+			continue
+		}
+		if ml.SetSuperseded(w.Peer, nw) {
+			changed = true
+		}
+		for _, x := range wanted {
+			key := x.Peer + "\x00" + x.SourceID
+			if x.Peer != w.Peer || r.staleRel[key] {
+				continue
+			}
+			if r.staleRel == nil {
+				r.staleRel = map[string]bool{}
+			}
+			r.staleRel[key] = true
+			release, succOf = append(release, x), append(succOf, nw)
+		}
+	}
+	r.mu.Unlock()
+	dc, hasDC := r.ReceiveControl.(mediaroute.DestinationControl)
+	for i, x := range release {
+		if hasDC && x.Name != "" {
+			dc.ReleaseDestination(mediaroute.SenderName(x.Name))
+		}
+		r.log.Warn("mediaroute", "remembered receive superseded - its peer is gone and the address is answered by another paired node; destination released, entry kept (ctl route-forget removes it; it resumes if the old peer returns)",
+			map[string]any{"peer": x.Peer, "source": x.SourceID, "name": x.Name, "successor": succOf[i]})
+	}
+	return changed
 }
 
 // resetOnReconnect clears the re-offer backoff of every remembered source whose peer link just came

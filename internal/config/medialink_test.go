@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The WP-3 device-preference fields are ADDITIVE: a config written before them must load unchanged
@@ -351,5 +352,50 @@ func TestRememberedReceivePause(t *testing.T) {
 	}
 	if r, _ := back.FindReceive("p", "s"); r.Paused {
 		t.Fatal("still paused after explicit start")
+	}
+}
+
+// Stale policy table: superseded always stale; untracked (0) never by age; age > RememberedStaleAfter.
+func TestRememberedReceiveStale(t *testing.T) {
+	now := time.Unix(2_000_000_000, 0)
+	cases := []struct {
+		name string
+		r    RememberedReceive
+		want bool
+	}{
+		{"untracked legacy", RememberedReceive{}, false},
+		{"seen recently", RememberedReceive{LastSeen: now.Add(-time.Hour).Unix()}, false},
+		{"weekly rig", RememberedReceive{LastSeen: now.Add(-8 * 24 * time.Hour).Unix()}, false},
+		{"dead 22d", RememberedReceive{LastSeen: now.Add(-22 * 24 * time.Hour).Unix()}, true},
+		{"superseded", RememberedReceive{LastSeen: now.Unix(), SupersededBy: "cze9"}, true},
+	}
+	for _, c := range cases {
+		if got := c.r.Stale(now); got != c.want {
+			t.Errorf("%s: Stale=%v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestMarkPeerSeenAndSuperseded(t *testing.T) {
+	now := time.Unix(2_000_000_000, 0)
+	m := MediaLinkFeature{RememberedReceives: []RememberedReceive{
+		{Peer: "f949", SourceID: "spout:VRCSender1"}, {Peer: "cze9", SourceID: "webcam"}}}
+	if !m.TrackUnseen(now) || m.TrackUnseen(now) {
+		t.Fatal("TrackUnseen must stamp untracked entries once")
+	}
+	if !m.SetSuperseded("f949", "cze9") || m.SetSuperseded("f949", "cze9") {
+		t.Fatal("SetSuperseded must change once")
+	}
+	if m.MarkPeerSeen("cze9", now.Add(time.Minute)) {
+		t.Fatal("seen inside RememberedSeenStep must not churn the config")
+	}
+	if !m.MarkPeerSeen("cze9", now.Add(RememberedSeenStep)) {
+		t.Fatal("seen after the step must stamp")
+	}
+	if !m.MarkPeerSeen("f949", now) {
+		t.Fatal("old identity seen again must clear SupersededBy")
+	}
+	if r, _ := m.FindReceive("f949", "spout:VRCSender1"); r.SupersededBy != "" {
+		t.Fatalf("SupersededBy not cleared: %+v", r)
 	}
 }
