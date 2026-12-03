@@ -3,6 +3,7 @@ package libdb
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"rave.page/mate/internal/musiclib"
 )
@@ -107,5 +108,34 @@ func TestUpdateTrackCues(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("cue change not journaled: %+v", evs)
+	}
+}
+
+func TestFingerprintFailuresRoundTrip(t *testing.T) {
+	d := dropsDB(t)
+	now := time.Unix(1_700_000_000, 123)
+	f := FPFailure{Path: `B:\m\x.flac`, Size: 39136691, MTimeNs: 42, Class: "fpcalc: exit status 2",
+		Attempts: 2, LastAttempt: now, NextAttempt: now.Add(2 * time.Hour)}
+	if err := d.PutFingerprintFailure(f); err != nil {
+		t.Fatal(err)
+	}
+	f.Attempts = 3
+	if err := d.PutFingerprintFailure(f); err != nil { // upsert
+		t.Fatal(err)
+	}
+	m, err := d.FingerprintFailures()
+	if err != nil || len(m) != 1 {
+		t.Fatalf("load: %v %v", m, err)
+	}
+	g := m[f.Path]
+	if g.Size != f.Size || g.MTimeNs != 42 || g.Attempts != 3 || g.Class != f.Class ||
+		!g.LastAttempt.Equal(now) || !g.NextAttempt.Equal(f.NextAttempt) {
+		t.Fatalf("round trip: %+v", g)
+	}
+	if err := d.DeleteFingerprintFailure(f.Path); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := d.FingerprintFailures(); len(m) != 0 {
+		t.Fatalf("delete left %v", m)
 	}
 }

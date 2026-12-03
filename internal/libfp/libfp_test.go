@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"rave.page/mate/internal/libdb"
 	"rave.page/mate/internal/musiclib"
@@ -237,3 +238,171 @@ func TestSweepReloadErrorIsSafe(t *testing.T) {
 		t.Fatalf("reload error should yield no work, got %v", cp.calls)
 	}
 }
+
+// fakeFails is an in-memory FailureStore.
+type fakeFails struct {
+	m    map[string]libdb.FPFailure
+	puts int
+}
+
+func (f *fakeFails) FingerprintFailures() (map[string]libdb.FPFailure, error) {
+	out := map[string]libdb.FPFailure{}
+	for k, v := range f.m {
+		out[k] = v
+	}
+	return out, nil
+}
+func (f *fakeFails) PutFingerprintFailure(r libdb.FPFailure) error {
+	if f.m == nil {
+		f.m = map[string]libdb.FPFailure{}
+	}
+	f.m[r.Path] = r
+	f.puts++
+	return nil
+}
+func (f *fakeFails) DeleteFingerprintFailure(p string) error { delete(f.m, p); return nil }
+
+type fakeClock struct{ t time.Time }
+
+func (c *fakeClock) now() time.Time      { return c.t }
+func (c *fakeClock) add(d time.Duration) { c.t = c.t.Add(d) }
+func fixedStat(size, mt int64) func(string) (int64, int64, error) {
+	return func(string) (int64, int64, error) { return size, mt, nil }
+}
+
+type countLog struct{ msgs []string }
+
+func (l *countLog) Info(_, msg string, _ map[string]any) { l.msgs = append(l.msgs, msg) }
+func (l *countLog) count(msg string) int {
+	n := 0
+	for _, m := range l.msgs {
+		if m == msg {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSweepBacksOffDeterministicFailure(t *testing.T) {
+	st := &fakeStore{tracks: []musiclib.Track{tk("A", "T1", "bad.flac")}}
+	cp := &fakeComputer{fail: map[string]bool{"bad.flac": true}}
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	ff := &fakeFails{}
+	lg := &countLog{}
+	size, mt := int64(100), int64(5)
+	stat := func(string) (int64, int64, error) { return size, mt, nil }
+	s := New(st, cp, Options{Batch: 10, Enabled: alwaysOn, Now: clk.now, Stat: stat, Failures: ff, Log: lg})
+	ctx := context.Background()
+
+	s.tick(ctx) // attempt 1 -> backoff 1h
+	for i := 0; i < 50; i++ {
+		clk.add(time.Minute) // old behaviour: re-fpcalc every pass
+		s.tick(ctx)
+	}
+	if len(cp.calls) != 1 {
+		t.Fatalf("calls within backoff = %d, want 1", len(cp.calls))
+	}
+	if c := s.Coverage(); c.Backoff != 1 || c.Pending != 0 {
+		t.Fatalf("coverage = %+v, want backoff1 pending0", c)
+	}
+	r := ff.m["bad.flac"]
+	if r.Attempts != 1 || !r.NextAttempt.Equal(time.Unix(1_700_000_000, 0).Add(FailBackoffBase)) || r.Size != 100 {
+		t.Fatalf("persisted record = %+v", r)
+	}
+
+	clk.add(15 * time.Minute) // past 1h
+	s.tick(ctx)
+	if len(cp.calls) != 2 || ff.m["bad.flac"].Attempts != 2 {
+		t.Fatalf("retry after backoff: calls=%d rec=%+v", len(cp.calls), ff.m["bad.flac"])
+	}
+	if got := ff.m["bad.flac"].NextAttempt.Sub(clk.t); got != 2*time.Hour {
+		t.Fatalf("2nd backoff = %v, want 2h", got)
+	}
+	if n := lg.count("compute failed"); n != 1 {
+		t.Fatalf("same-class failure logged %d times, want 1", n)
+	}
+
+	// Cap: many failures never exceed 24h.
+	for i := 0; i < 10; i++ {
+		clk.t = ff.m["bad.flac"].NextAttempt
+		s.tick(ctx)
+	}
+	if got := ff.m["bad.flac"].NextAttempt.Sub(clk.t); got != FailBackoffMax {
+		t.Fatalf("capped backoff = %v, want %v", got, FailBackoffMax)
+	}
+
+	// File changes (mtime) -> eligible immediately, attempts reset, re-logged.
+	mt = 6
+	before := len(cp.calls)
+	clk.add(time.Minute)
+	s.tick(ctx)
+	if len(cp.calls) != before+1 || ff.m["bad.flac"].Attempts != 1 {
+		t.Fatalf("changed file not retried: calls=%d rec=%+v", len(cp.calls)-before, ff.m["bad.flac"])
+	}
+	if n := lg.count("compute failed"); n != 2 {
+		t.Fatalf("identity change should re-log once: %d", n)
+	}
+
+	// Fixed -> success clears the record.
+	cp.fail = nil
+	mt = 7
+	clk.add(time.Minute)
+	s.tick(ctx)
+	if _, ok := ff.m["bad.flac"]; ok {
+		t.Fatalf("success left failure record")
+	}
+}
+
+func TestSweepLoadsPersistedFailures(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	ff := &fakeFails{m: map[string]libdb.FPFailure{
+		"bad.flac": {Path: "bad.flac", Size: 1, MTimeNs: 2, Attempts: 3, NextAttempt: now.Add(time.Hour)},
+	}}
+	st := &fakeStore{tracks: []musiclib.Track{tk("A", "T1", "bad.flac"), tk("B", "T2", "ok.flac")}}
+	cp := &fakeComputer{}
+	s := New(st, cp, Options{Batch: 10, Enabled: alwaysOn, Now: func() time.Time { return now },
+		Stat: fixedStat(1, 2), Failures: ff})
+	s.tick(context.Background())
+	if len(cp.calls) != 1 || cp.calls[0] != "ok.flac" {
+		t.Fatalf("restart must honour persisted backoff, calls=%v", cp.calls)
+	}
+}
+
+func TestSweepDistinctClassReLogs(t *testing.T) {
+	st := &fakeStore{tracks: []musiclib.Track{tk("A", "T1", "bad.flac")}}
+	cp := &fakeComputer{fail: map[string]bool{"bad.flac": true}}
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	lg := &countLog{}
+	s := New(st, cp, Options{Batch: 10, Enabled: alwaysOn, Now: clk.now, Stat: fixedStat(1, 1), Log: lg})
+	s.tick(context.Background())
+	cp.fail = nil
+	cp.empty = map[string]bool{"bad.flac": true} // new failure class
+	clk.add(2 * time.Hour)
+	s.tick(context.Background())
+	if n := lg.count("compute failed"); n != 2 {
+		t.Fatalf("new class should log again: %d", n)
+	}
+}
+
+func TestSweepClassIgnoresPointerNoise(t *testing.T) {
+	st := &fakeStore{tracks: []musiclib.Track{tk("A", "T1", "bad.flac")}}
+	n := 0
+	cp := computeFunc(func(string) (string, float64, error) {
+		n++
+		return "", 0, fmt.Errorf("ffmpeg decode: [aost#0:0 @ 000002bc3c14%04x] Invalid argument", n)
+	})
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	lg := &countLog{}
+	s := New(st, cp, Options{Batch: 10, Enabled: alwaysOn, Now: clk.now, Stat: fixedStat(1, 1), Log: lg})
+	for i := 0; i < 3; i++ {
+		s.tick(context.Background())
+		clk.add(25 * time.Hour)
+	}
+	if n != 3 || lg.count("compute failed") != 1 {
+		t.Fatalf("attempts=%d logs=%d, want 3 attempts 1 log", n, lg.count("compute failed"))
+	}
+}
+
+type computeFunc func(string) (string, float64, error)
+
+func (f computeFunc) Compute(_ context.Context, p string) (string, float64, error) { return f(p) }
