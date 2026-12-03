@@ -649,7 +649,16 @@ func run(parent context.Context, serviceMode bool) error {
 	// Auto-live: the OBS stream signal (streamLive) drives the now-playing broadcast - publish while a
 	// stream is live here (signed in + not paused), end when it stops. No manual go-live. The same 3s
 	// sampler also feeds the activity governor (good-neighbour: pause heavy work while streaming).
-	autoLive := &autoLiveDriver{pub: pub, log: log}
+	liveToast := &lateNotify{} // bound to the frontend once it exists (below)
+	autoLive := &autoLiveDriver{pub: pub, log: log,
+		refresh: authMgr.RefreshAccess,
+		notify: func() {
+			liveToast.notify("Signed out", "Sign in to rave.page to broadcast now-playing.")
+		},
+		authNotify: func() {
+			liveToast.notify("Auto go-live paused", "Session expired - sign in again to go live.")
+		},
+	}
 	autoLiveIn := autoLiveInputs{
 		signedIn: authMgr.SignedIn,
 		paused:   func() bool { return cfg.Features.StreamBridge.PauseLiveSignal },
@@ -2030,6 +2039,7 @@ func run(parent context.Context, serviceMode bool) error {
 	studioSrv.SetPicker(u)     // native file dialogs for the web client (windowed mode only)
 	mods.SetNotifier(u.Notify) // surface live module failures as desktop toasts
 	fileXfer.SetNotify(u.Notify)
+	liveToast.set(u.Notify)
 	// After a crash, OBS may still be recording the dead session's set. Surface it ONCE when
 	// OBS connects - never auto-stop (the user may be recording on purpose); the Publish tab
 	// badge shows the running duration and OBS itself stops it in one click.

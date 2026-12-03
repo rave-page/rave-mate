@@ -262,6 +262,38 @@ func (c *Client) ExchangeDesktopGrant(ctx context.Context, code string) (token, 
 	return *out.Token, refresh, nil
 }
 
+// RefreshAccessToken trades a refresh token for a new access + refresh pair via POST /auth/refresh.
+// Rotating: the supplied refresh token is invalidated; reusing it revokes the whole family (401
+// REFRESH_TOKEN_REUSE_DETECTED) - callers single-flight and persist the new pair at once.
+// Hand-written POST (op not in the generated client's filter), same as RefreshPublishToken.
+func (c *Client) RefreshAccessToken(ctx context.Context, refresh string) (access, newRefresh string, err error) {
+	body, err := json.Marshal(map[string]string{"refresh_token": refresh})
+	if err != nil {
+		return "", "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/auth/refresh", bytes.NewReader(body))
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.doer.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	var out struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := decode(resp, &out); err != nil {
+		return "", "", err
+	}
+	if out.AccessToken == "" {
+		return "", "", fmt.Errorf("auth refresh: empty access_token in response")
+	}
+	return out.AccessToken, out.RefreshToken, nil
+}
+
 // ── streams (parity with electron streamPublisher.ts) ────────────────────────
 // Bodies are hand-marshaled: the spec types `metadata`/`events` as []int, so the
 // generated typed bodies are unusable; the WithBody methods take raw JSON instead.
