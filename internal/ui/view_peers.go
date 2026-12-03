@@ -254,8 +254,8 @@ func (u *UI) setControl(nodeID string, on bool) {
 		u.svc.PeerBridge.SetMIDIForwarding(false)
 		u.svc.PeerBridge.SetControlTarget("")
 	}
-	if u.peersRefresh != nil {
-		u.peersRefresh()
+	if r := u.peersRefresh; r != nil {
+		goUI("peers", r) // tap handler = Fyne thread; refresh blocks on it (fyne.DoAndWait)
 	}
 }
 
@@ -341,8 +341,8 @@ func (u *UI) onPeerSAS(req peerlink.SASRequest) {
 // onPeerState refreshes the Peers tab + the Library "Controlling" switcher when a
 // connection changes.
 func (u *UI) onPeerState() {
-	if u.peersRefresh != nil {
-		u.peersRefresh()
+	if r := u.peersRefresh; r != nil {
+		goUI("peers", r) // never on the Fyne thread: refresh blocks on it (fyne.DoAndWait)
 	}
 	if u.libraryPeersRefresh != nil {
 		u.libraryPeersRefresh()

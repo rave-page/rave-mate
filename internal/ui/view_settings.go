@@ -928,7 +928,7 @@ func (u *UI) serviceCard() fyne.CanvasObject {
 		status,
 		WrapActions(install, uninstall, refreshBtn),
 		mutedLabel("Windows: install/uninstall need an elevated (admin) prompt. Linux/macOS install per-user."),
-		mutedLabel("The service runs headless under the system account (own config, no signed-in session, no tray icon) - meant for dedicated headless boxes. Both share one instance slot; launching the desktop app takes over from a running service (it returns at next boot). On a desktop, use crash auto-restart above instead."))
+		mutedLabel("The service runs headless under the system account (own config, no signed-in session, no tray icon) - meant for dedicated headless boxes. Both share one instance slot. Windows: launching the desktop app takes over from a running service (it returns at next boot). Linux/macOS: the service keeps running and a desktop launch only prints how to control it (rave-mate ctl status); `rave-mate --takeover` opens the window instead. Hosts whose unit is admin-managed (/etc/systemd/user) refuse install/uninstall here. On a desktop, use crash auto-restart above instead."))
 }
 
 func (u *UI) apiCard(base string) fyne.CanvasObject {

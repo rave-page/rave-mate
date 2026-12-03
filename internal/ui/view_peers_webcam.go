@@ -40,33 +40,39 @@ func (u *UI) newWebcamPanel() *webcamPanel {
 	return &webcamPanel{u: u, nodes: map[string]*camNodePanel{}}
 }
 
-// section renders the webcam block (nil when the webcam service is absent or off).
+// section renders the webcam block (nil when the webcam service is absent or off). Called from the
+// Peers refresh goroutine: the persistent panels are live widgets, so every mutation runs on the
+// Fyne thread (fyne.DoAndWait) - off-thread it spammed "Error in Fyne call thread" ~50 lines/s
+// into the journal on Linux (2026-12-03). DoAndWait also serializes p.nodes across refreshers.
 func (p *webcamPanel) section(resolve func(string) string) []fyne.CanvasObject {
 	w := p.u.svc.Webcam
 	if w == nil || p.u.svc.Cfg == nil || !p.u.svc.Cfg.Features.Webcam.Enabled {
 		return nil
 	}
-	insts := w.Instances()
-	objs := []fyne.CanvasObject{
-		widget.NewSeparator(),
-		container.NewHBox(sectionLabel("Webcam"), helpIcon(helpWebcam)),
-	}
-	live := map[string]bool{}
-	for _, in := range insts {
-		live[in.ID] = true
-		np := p.nodes[in.ID]
-		if np == nil {
-			np = newCamNodePanel(p.u, in.ID)
-			p.nodes[in.ID] = np
+	insts := w.Instances() // service call stays off the UI thread
+	var objs []fyne.CanvasObject
+	fyne.DoAndWait(func() {
+		objs = []fyne.CanvasObject{
+			widget.NewSeparator(),
+			container.NewHBox(sectionLabel("Webcam"), helpIcon(helpWebcam)),
 		}
-		np.update(in, resolve)
-		objs = append(objs, np.box)
-	}
-	for id := range p.nodes { // drop panels for departed instances
-		if !live[id] {
-			delete(p.nodes, id)
+		live := map[string]bool{}
+		for _, in := range insts {
+			live[in.ID] = true
+			np := p.nodes[in.ID]
+			if np == nil {
+				np = newCamNodePanel(p.u, in.ID)
+				p.nodes[in.ID] = np
+			}
+			np.update(in, resolve)
+			objs = append(objs, np.box)
 		}
-	}
+		for id := range p.nodes { // drop panels for departed instances
+			if !live[id] {
+				delete(p.nodes, id)
+			}
+		}
+	})
 	return objs
 }
 
