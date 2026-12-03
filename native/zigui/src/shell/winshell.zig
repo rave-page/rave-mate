@@ -13,6 +13,7 @@ const wire = @import("wire.zig");
 const sync = @import("sync.zig");
 const png = @import("png.zig");
 const sf = @import("surfaces.zig");
+const focus = @import("focus.zig");
 
 // ── Win32 ────────────────────────────────────────────────────────────────────
 
@@ -52,6 +53,7 @@ extern "user32" fn DefWindowProcW(HWND, u32, usize, isize) callconv(.winapi) isi
 extern "user32" fn DestroyWindow(HWND) callconv(.winapi) i32;
 extern "user32" fn ShowWindow(HWND, i32) callconv(.winapi) i32;
 extern "user32" fn SetForegroundWindow(HWND) callconv(.winapi) i32;
+extern "user32" fn IsIconic(HWND) callconv(.winapi) i32;
 extern "user32" fn PostMessageW(HWND, u32, usize, isize) callconv(.winapi) i32;
 extern "user32" fn PostQuitMessage(i32) callconv(.winapi) void;
 extern "user32" fn GetMessageW(*MSG, HWND, u32, u32) callconv(.winapi) i32;
@@ -584,7 +586,7 @@ const UiMsg = union(enum) {
     doc: []u8,
     eval_js: []u8,
     resize: struct { w: i32, h: i32 },
-    show,
+    show: bool, // activate: user-initiated only (focus.zig)
     /// surface_shot resolves "the surface that is showing producer frames" to a rect ON THE WINDOW
     /// THREAD (the registry is window-thread-owned) and then captures it. The daemon asks for the
     /// picture without ever naming its geometry - directive #2 stays intact.
@@ -1527,9 +1529,10 @@ fn wndProc(hwnd: HWND, msg: u32, wp: usize, lp: isize) callconv(.winapi) isize {
                     sh.gpa.free(js);
                 },
                 .resize => |r| applyOuterSize(sh, hwnd, r.w, r.h),
-                .show => {
-                    _ = ShowWindow(hwnd, sw_show);
-                    _ = SetForegroundWindow(hwnd);
+                .show => |activate| {
+                    const m = focus.showMode(activate, IsIconic(hwnd) != 0);
+                    _ = ShowWindow(hwnd, m.sw);
+                    if (m.foreground) _ = SetForegroundWindow(hwnd);
                 },
                 .surface_shot => |v| {
                     defer sh.gpa.free(v.rid);

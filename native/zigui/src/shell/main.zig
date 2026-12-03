@@ -22,6 +22,10 @@ const sync = @import("sync.zig");
 const loopback = @import("loopback.zig");
 const winshell = @import("winshell.zig");
 
+test {
+    _ = @import("focus.zig");
+}
+
 const max_frame_line: usize = 64 << 20;
 const default_quit_grace_ms: u32 = 1500; // childForceExitGrace
 
@@ -234,7 +238,10 @@ fn handleEvent(c: *Child, arena: std.mem.Allocator, event: []const u8, data: std
         const d = parse(D, arena, data) orelse return;
         if (c.sh) |sh| winshell.postUi(sh, .{ .resize = .{ .w = @intCast(d.w), .h = @intCast(d.h) } });
     } else if (std.mem.eql(u8, event, "show")) {
-        if (c.sh) |sh| winshell.postUi(sh, .show);
+        // activate absent/malformed = false: only an explicit user-initiated show takes focus.
+        const D = struct { activate: bool = false };
+        const d = parse(D, arena, data) orelse D{};
+        if (c.sh) |sh| winshell.postUi(sh, .{ .show = d.activate });
     } else if (std.mem.eql(u8, event, "streaming")) {
         const D = struct { on: bool = false };
         const d = parse(D, arena, data) orelse return;

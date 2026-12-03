@@ -74,7 +74,8 @@ func Run(stateDir string) int {
 	if err != nil {
 		return 1
 	}
-	time.Sleep(settleDelay) // let the dead instance's locks/ports/GPU settle
+	time.Sleep(settleDelay)                         // let the dead instance's locks/ports/GPU settle
+	_ = os.Setenv(sysexec.BackgroundLaunchEnv, "1") // inherited: relaunched window must not steal focus mid-set
 	if err := sysexec.StartDetached(exe, nil, filepath.Dir(exe)); err != nil {
 		return 1
 	}

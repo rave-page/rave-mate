@@ -24,7 +24,7 @@ type shell interface {
 	setHTML(html string)                      // load a full document (thread-safe)
 	eval(js string)                           // run JS on the page (thread-safe)
 	resize(w, h int)                          // resize the window viewport
-	show()                                    // bring the window to the foreground
+	show(activate bool)                       // reveal; activate (user-initiated ONLY) also takes focus
 	terminate()                               // request close (+ force-exit watchdog)
 	hwnd() uintptr                            // native window handle (0 if none) for OS screenshots
 	post(payload string) bool                 // enqueue an act payload on the serial act worker (Go-originated input)

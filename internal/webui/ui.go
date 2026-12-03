@@ -172,6 +172,7 @@ func New(svc ui.Services) *UI {
 	if sh, ok := newShell("rave-mate", 1280, 820, u.onAction, u.onReady); ok {
 		u.shell = sh
 		if ps, isProc := sh.(*procShell); isProc {
+			ps.bgLaunch = svc.BackgroundLaunch
 			ps.onReattach = u.reattach  // a restarted window child is rebuilt from state
 			ps.onDrop = u.dropFragCache // ordered-lane overflow must not leave stale fragments
 		}
@@ -289,9 +290,11 @@ func (u *UI) Stop() {
 	u.dropRetained() // return this UI's retained-doc slots to the lib's bounded table
 }
 
+// Show raises + focuses the window. USER-INITIATED callers only (tray, balloon click, second
+// instance, ctl show) - background code must never call it (focuspolicy.go).
 func (u *UI) Show() {
 	if u.shell != nil {
-		u.shell.show()
+		u.shell.show(true)
 	}
 }
 

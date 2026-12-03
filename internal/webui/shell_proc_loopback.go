@@ -113,7 +113,7 @@ func (s *loopbackWindow) applyDoc(html string) {
 }
 
 func (s *loopbackWindow) resize(int, int) {}
-func (s *loopbackWindow) show()           {}
+func (s *loopbackWindow) show(bool)       {}
 func (s *loopbackWindow) hwnd() uintptr   { return 0 }
 func (s *loopbackWindow) terminate()      { s.closeOnce.Do(func() { close(s.done) }) }
 

@@ -238,9 +238,8 @@ func (s *cgoShell) terminate() {
 	}()
 }
 
-// show raises the window. The webview is already visible on create; foreground-raise via the OS
-// window handle is a per-platform follow-up (see screenshot_windows.go for the HWND helpers).
-func (s *cgoShell) show() { showWindow(s.hwnd()) }
+// show reveals the window; activate (user-initiated only) also foregrounds it (focuspolicy.go).
+func (s *cgoShell) show(activate bool) { showWindow(s.hwnd(), activate) }
 
 func (s *cgoShell) hwnd() uintptr {
 	s.mu.Lock()

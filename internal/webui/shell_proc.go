@@ -97,7 +97,8 @@ type procShell struct {
 
 	mu       sync.Mutex
 	lastHTML string
-	hidden   bool
+	hidden   bool // tray-only: a respawned child stays hidden (tracks close-to-tray + user show)
+	bgLaunch bool // self-relaunched instance: first show must not activate (focuspolicy.go)
 
 	doneOnce sync.Once
 	done     chan struct{} // closed when run() may return (window gone / terminate finished)
@@ -228,6 +229,9 @@ func (s *procShell) evWin(data json.RawMessage) {
 		return
 	}
 	if m.Hidden {
+		s.mu.Lock()
+		s.hidden = true // a crash-respawn must not pop the window back over the user's app
+		s.mu.Unlock()
 		if onWindowHidden != nil {
 			onWindowHidden()
 		}
@@ -247,11 +251,11 @@ func (s *procShell) onChildReady() {
 	s.pushStream(governor.Snapshot().Streaming, true)
 	if s.gens.Add(1) == 1 {
 		s.mu.Lock()
-		hidden := s.hidden
+		hidden, bg := s.hidden, s.bgLaunch
 		s.mu.Unlock()
-		if !hidden {
-			s.sendDirect(procEvShow, struct{}{}) // launch parity with in-proc: the window comes up in front
-		}
+		if launchActivates(hidden, bg) {
+			s.sendDirect(procEvShow, procShow{Activate: true}) // user-started launch: come up in front
+		} // else the child's ready-reveal is already no-activate (or hidden)
 		if s.onReady != nil {
 			go s.onReady()
 		}
@@ -306,7 +310,16 @@ func (s *procShell) eval(js string) {
 func (s *procShell) evalDirect(js string) { s.sendDirect(procEvXEval, procXEval{JS: js}) }
 
 func (s *procShell) resize(w, h int) { s.sendDirect(procEvResize, procResize{W: w, H: h}) }
-func (s *procShell) show()           { s.sendDirect(procEvShow, struct{}{}) }
+
+// show reveals the window; activate = user-initiated (focuspolicy.go).
+func (s *procShell) show(activate bool) {
+	if activate {
+		s.mu.Lock()
+		s.hidden = false
+		s.mu.Unlock()
+	}
+	s.sendDirect(procEvShow, procShow{Activate: activate})
+}
 
 func (s *procShell) post(payload string) bool {
 	return s.sendDirect(procEvAct, procAct{Payload: payload})

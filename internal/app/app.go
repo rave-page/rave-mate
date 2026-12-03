@@ -104,6 +104,7 @@ import (
 	"rave.page/mate/internal/stt"
 	"rave.page/mate/internal/studio"
 	"rave.page/mate/internal/sysactivity"
+	"rave.page/mate/internal/sysexec"
 	"rave.page/mate/internal/tagsync"
 	"rave.page/mate/internal/timecode"
 	"rave.page/mate/internal/traktormap"
@@ -158,6 +159,9 @@ func run(parent context.Context, serviceMode bool) error {
 		// release the lock instead of deferring to it.
 		inst, primary = acquireWithRetry(15 * time.Second)
 	}
+	// Self-launched (update / GPU-fault / guardian relaunch): the window must not take focus.
+	bgLaunch := os.Getenv(selfupdate.AwaitRestartEnv) == "1"
+	bgLaunch = sysexec.TakeBackgroundLaunch() || bgLaunch
 	os.Unsetenv(selfupdate.AwaitRestartEnv)           // don't leak the one-shot signal to feature subprocesses
 	bootCooldown := selfupdate.TakeRelaunchCooldown() // GPU-fault relaunch pacing (0 = normal boot)
 	if !primary {
@@ -1960,7 +1964,7 @@ func run(parent context.Context, serviceMode bool) error {
 	var ctl *appControl                                  // forward-declared so Services callbacks can reach the control
 	var gpuMon *gpumem.Monitor                           // forward-declared; the VRAM watchdog is built later (needs u.Notify)
 	svc := ui.Services{
-		Log: log, Cfg: &cfg, API: apiC, Auth: authMgr,
+		Log: log, Cfg: &cfg, API: apiC, Auth: authMgr, BackgroundLaunch: bgLaunch,
 		GPUMem: func() (gpumem.AdapterUsage, bool) {
 			if gpuMon == nil {
 				return gpumem.AdapterUsage{}, false
