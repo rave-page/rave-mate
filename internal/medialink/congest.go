@@ -137,7 +137,6 @@ func (rm *RouteManager) congestGovernor(ctx context.Context, rio *routeIO, udp s
 	if ceil <= 0 {
 		ceil = defaultCongestCeilKbps
 	}
-	assertBudgetSane(rm, stream, ceil)
 	capK, capF := readSourceCaps(caps)
 	cc := newCongestController(congestConfig{CeilKbps: minCap(ceil, capK), BaseFPS: minCap(baseFPS, capF), Stream: stream})
 	t := time.NewTicker(rm.reportEvery)

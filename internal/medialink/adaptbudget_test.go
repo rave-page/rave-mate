@@ -319,3 +319,35 @@ func TestQualityToQP(t *testing.T) {
 func withUser(in BudgetInputs, k int) BudgetInputs  { in.UserCeilKbps = k; return in }
 func withLink(in BudgetInputs, k int) BudgetInputs  { in.LinkCeilKbps = k; return in }
 func withCoded(in BudgetInputs, h int) BudgetInputs { in.CodedH = h; return in }
+
+// Defect 6 (2026-12-03): "implausibly low auto target - route inputs may be unknown" fired on every
+// 1280x720@30 webcam route although its inputs were known - the HEVC model there IS 1916 kbps.
+func TestBudgetCheck(t *testing.T) {
+	hevc720 := AdaptiveBaseKbps(BitrateAuto, 0, 0, CodecHEVC, 1280, 720, 30)
+	if hevc720 >= 2000 || hevc720 < budgetFloorKbps {
+		t.Fatalf("premise: 720p30 HEVC model = %d kbps", hevc720)
+	}
+	cases := []struct {
+		name            string
+		mode            BitrateMode
+		w, h, fps, base int
+		user, link      int
+		unknown         int
+		collapsed       bool
+	}{
+		{"720p30 hevc known (the false alarm)", BitrateAuto, 1280, 720, 30, hevc720, 0, 0, 0, false},
+		{"fps unknown", BitrateAuto, 3840, 2160, 0, 30000, 0, 0, 1, false},
+		{"geometry+fps unknown", BitrateAuto, 0, 0, 0, 30000, 0, 0, 2, false},
+		{"collapsed to floor, 4K60 known", BitrateAuto, 3840, 2160, 60, budgetFloorKbps, 0, 0, 0, true},
+		{"floor explained by user ceiling", BitrateAuto, 3840, 2160, 60, budgetFloorKbps, 1000, 0, 0, false},
+		{"floor explained by link ceiling", BitrateAuto, 3840, 2160, 60, budgetFloorKbps, 0, 900, 0, false},
+		{"fixed mode never checked", BitrateFixed, 0, 0, 0, 1000, 0, 0, 0, false},
+		{"tiny source at floor", BitrateAuto, 320, 180, 15, budgetFloorKbps, 0, 0, 0, false},
+	}
+	for _, c := range cases {
+		u, col := budgetCheck(c.mode, CodecHEVC, c.w, c.h, c.fps, c.base, c.user, c.link)
+		if len(u) != c.unknown || col != c.collapsed {
+			t.Errorf("%s: unknown=%v collapsed=%v want %d/%v", c.name, u, col, c.unknown, c.collapsed)
+		}
+	}
+}

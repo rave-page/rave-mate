@@ -1656,6 +1656,7 @@ func (rm *RouteManager) dialAndReceive(ctx context.Context, peer string, ans Ans
 		}
 		linkCeil := rm.localLinkCeilKbps(ans.Addr, frac) // item 4: static link ceiling (0 = unknown)
 		budget := rm.budgetKbpsFn(ans.Codec, srcDesc.Width, srcDesc.Height, int(srcDesc.FPS), linkCeil)
+		rm.assertBudgetSane(ans.Stream, ans.Codec, srcDesc.Width, srcDesc.Height, int(srcDesc.FPS), budget(0), linkCeil)
 		caps := rm.sourceCapsFn(peer, po.sourceID) // per-source user caps, live per tick
 		switch {
 		case udp != nil:
@@ -1732,7 +1733,9 @@ func (rm *RouteManager) runNativeReceive(rctx context.Context, cancel context.Ca
 				frac = f
 			}
 		}
-		budget := rm.budgetKbpsFn(ans.Codec, srcDesc.Width, srcDesc.Height, int(srcDesc.FPS), rm.localLinkCeilKbps(ans.Addr, frac))
+		linkCeil := rm.localLinkCeilKbps(ans.Addr, frac)
+		budget := rm.budgetKbpsFn(ans.Codec, srcDesc.Width, srcDesc.Height, int(srcDesc.FPS), linkCeil)
+		rm.assertBudgetSane(ans.Stream, ans.Codec, srcDesc.Width, srcDesc.Height, int(srcDesc.FPS), budget(0), linkCeil)
 		go rm.guard("congestGovernor", func() {
 			rm.congestGovernor(rctx, rio, nativeUDPStats{nrx}, ans.Stream, budget, int(srcDesc.FPS), decodeCapOf(final), rm.sourceCapsFn(peer, ar.sourceID))
 		})
