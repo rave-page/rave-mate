@@ -559,7 +559,46 @@ func (c *appControl) Routes() string {
 	if c.mediaCtl == nil {
 		return "media plane unavailable\n"
 	}
-	return formatRoutes(c.mediaCtl.Stats()) + c.holdsText()
+	return formatRoutes(c.mediaCtl.Stats()) + c.holdsText() + c.receiveStatesText(time.Now())
+}
+
+// receiveStatesText renders one line per remembered receive: state + reason + next try (ctl routes).
+func (c *appControl) receiveStatesText(now time.Time) string {
+	sr, ok := c.mediaRoutes.(interface{ ReceiveStates() []ReceiveState })
+	if !ok {
+		return ""
+	}
+	return formatReceiveStates(sr.ReceiveStates(), now)
+}
+
+// formatReceiveStates renders remembered-receive states (empty when none).
+func formatReceiveStates(states []ReceiveState, now time.Time) string {
+	if len(states) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("remembered receives:\n")
+	for _, s := range states {
+		line := fmt.Sprintf("  %s %s -> %q  [%s", peerShort(s.Peer), s.SourceID, s.Sender, s.State)
+		if s.Reason != "" {
+			line += ": " + s.Reason
+		}
+		line += fmt.Sprintf(", %ds]", int(now.Sub(s.Since).Seconds()))
+		if !s.NextTry.IsZero() && s.NextTry.After(now) {
+			line += fmt.Sprintf(" next try in %ds", int(s.NextTry.Sub(now).Seconds()+0.5))
+		}
+		if !s.LastSeen.IsZero() {
+			line += " lastSeen=" + s.LastSeen.Format("2006-01-02 15:04")
+		}
+		switch s.State {
+		case StatePaused:
+			line += "  (route-resume | route-forget)"
+		case StateSuperseded:
+			line += "  (route-forget removes)"
+		}
+		b.WriteString(line + "\n")
+	}
+	return b.String()
 }
 
 // holdsText renders VRAM-held receives (empty when none or unsupported).

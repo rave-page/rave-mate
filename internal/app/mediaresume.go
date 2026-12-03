@@ -51,6 +51,11 @@ type rememberingReceives struct {
 	// in the held error (ctl routes / encoder-scan). Bounded by the remembered set; holdMu since ctl reads.
 	holdMu sync.Mutex
 	holds  map[string]mediaroute.Hold
+	// states: one ReceiveState per remembered entry (ctl routes / UI). holdMu; bounded by the remembered
+	// set (pruned every reconcile).
+	states map[string]ReceiveState
+	// lastReset: per peer, when a reconnect last reset its backoff (flap guard; reconcile goroutine).
+	lastReset map[string]time.Time
 }
 
 var _ mediaroute.HoldReporter = (*rememberingReceives)(nil)
@@ -96,12 +101,117 @@ const (
 	reoffCap         = 30 * time.Second
 	reoffResetStable = 5 * time.Second
 	reoffHeldRecheck = 2 * time.Second // VRAM-held source: local admission re-check cadence (no offer sent)
+	// reoffRefusedCap bounds the backoff after a REFUSED / unanswered offer (the sender said no, or never
+	// answered): 5 s, 10 s, ... 60 s - not the establish-grace loop (every 9 s forever, 2026-12-03).
+	reoffRefusedBase = 5 * time.Second
+	reoffRefusedCap  = 60 * time.Second
+	// reoffFlapGuard: a peer reconnect resets backoff at most once per this window (a flapping link must
+	// not turn the backoff into a fixed fast loop).
+	reoffFlapGuard = reoffCap
 )
 
 type reoffBackoff struct {
 	next      time.Time     // earliest next re-offer attempt
 	interval  time.Duration // current backoff step
-	liveSince time.Time     // when the current live route for this key was first seen (zero = not live)
+	liveSince time.Time     // when the current live route (with frames) was first seen (zero = not live)
+	attempts  int           // offers since the last stable live route (log thinning)
+	// lastReason: the last refusal reason (logged once per distinct reason; cleared by a stable route).
+	lastReason string
+	// refusedSeen: sessions whose refusal already armed the backoff (bounded: reset past 8 entries).
+	refusedSeen map[string]bool
+}
+
+func (b *reoffBackoff) markRefused(sess string) {
+	if b.refusedSeen == nil || len(b.refusedSeen) >= 8 {
+		b.refusedSeen = map[string]bool{}
+	}
+	b.refusedSeen[sess] = true
+}
+
+// Remembered-receive states (one per entry; ctl routes / UI).
+const (
+	StatePaused      = "paused"             // explicit stop: kept, destination kept, not auto-reactivated
+	StateSuperseded  = "superseded"         // peer gone, address answered by another paired node
+	StateWaitingPeer = "waiting for peer"   // peer link down
+	StateNoSource    = "peer up, no source" // peer up, source not advertised
+	StateUnavailable = "source unavailable" // advertised, but the sender says it cannot deliver
+	StateHeld        = "held"               // VRAM admission holds the offer locally
+	StateOffering    = "offering"           // offer in flight
+	StateRefused     = "offer refused"      // last offer refused / unanswered; backing off
+	StateBackoff     = "backing off"        // waiting out the re-offer backoff
+	StateLive        = "live"               // route up, frames flowing
+	StateNoSignal    = "no signal"          // route up, no frames from the sender
+)
+
+// ReceiveState is one remembered receive's current state.
+type ReceiveState struct {
+	Peer, SourceID, Name, Sender string
+	State                        string
+	Reason                       string
+	Since                        time.Time // entered this state
+	NextTry                      time.Time // next offer attempt (backoff states)
+	LastSeen                     time.Time // peer last seen (zero = untracked)
+}
+
+// setState records an entry's state (Since kept while unchanged).
+func (r *rememberingReceives) setState(w config.RememberedReceive, key, st, reason string, next, now time.Time) {
+	r.holdMu.Lock()
+	defer r.holdMu.Unlock()
+	if r.states == nil {
+		r.states = map[string]ReceiveState{}
+	}
+	since := now
+	if old, ok := r.states[key]; ok && old.State == st && old.Reason == reason {
+		since = old.Since
+	}
+	rs := ReceiveState{Peer: w.Peer, SourceID: w.SourceID, Name: w.Name, Sender: mediaroute.SenderName(w.DestName()),
+		State: st, Reason: reason, Since: since}
+	if st == StateRefused || st == StateBackoff || st == StateHeld {
+		rs.NextTry = next
+	}
+	if w.LastSeen > 0 {
+		rs.LastSeen = time.Unix(w.LastSeen, 0)
+	}
+	r.states[key] = rs
+}
+
+// pruneStates drops states of entries no longer remembered (keys nil = all).
+func (r *rememberingReceives) pruneStates(keys map[string]bool) {
+	r.holdMu.Lock()
+	defer r.holdMu.Unlock()
+	for k := range r.states {
+		if !keys[k] {
+			delete(r.states, k)
+		}
+	}
+}
+
+// ReceiveStates lists every remembered receive's state, stable order (peer, source).
+func (r *rememberingReceives) ReceiveStates() []ReceiveState {
+	r.holdMu.Lock()
+	defer r.holdMu.Unlock()
+	out := make([]ReceiveState, 0, len(r.states))
+	for _, s := range r.states {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Peer != out[j].Peer {
+			return out[i].Peer < out[j].Peer
+		}
+		return out[i].SourceID < out[j].SourceID
+	})
+	return out
+}
+
+// armRefused schedules the next attempt after a refused / unanswered offer (own base + cap).
+func (r *rememberingReceives) armRefused(b *reoffBackoff, now time.Time) {
+	if b.interval < reoffRefusedBase {
+		b.interval = reoffRefusedBase
+	}
+	b.next = now.Add(b.interval)
+	if b.interval *= 2; b.interval > reoffRefusedCap {
+		b.interval = reoffRefusedCap
+	}
 }
 
 // SetTransportOverride forwards to the wrapped control when it supports per-route overrides.
@@ -275,9 +385,11 @@ func (r *rememberingReceives) sourceName(peer, sourceID string) string {
 	return ""
 }
 
-// reconcile re-offers every remembered source that is advertised but whose route is NOT live now -
-// immediately on the first miss, then with bounded exponential backoff so a gone/unreachable source is
-// not hammered. A LIVE route (Active) resets the backoff once it has been up for reoffResetStable.
+// reconcile drives the per-entry state machine (see ReceiveState): it re-offers every remembered
+// source that is advertised + available but whose route is NOT live - immediately on the first miss,
+// then with bounded exponential backoff (a refused / unanswered offer backs off up to reoffRefusedCap,
+// not the 9 s establish loop of incident 2026-12-03). A route resets the backoff only once it has
+// delivered frames for reoffResetStable. Paused / superseded / unavailable entries never offer.
 func (r *rememberingReceives) reconcile() {
 	r.mu.Lock()
 	wanted := append([]config.RememberedReceive(nil), r.cfg.Features.MediaLink.RememberedReceives...)
@@ -289,23 +401,27 @@ func (r *rememberingReceives) reconcile() {
 		b.next, b.interval = time.Time{}, reoffBase
 	}
 	if len(wanted) == 0 {
+		r.pruneStates(nil)
 		return
 	}
 	now := r.now()
-	r.resetOnReconnect(wanted)
-	active := map[string]bool{}
+	r.resetOnReconnect(wanted, now)
+	recv := map[string]mediaroute.Receive{}
 	for _, rc := range r.ReceiveControl.Receives() {
-		// Occupied = LIVE or still establishing (offer in-flight). A died-but-not-GC'd receive is NOT
-		// occupied (fast re-offer), but an in-flight offer IS - so a start-up burst of triggers does not
-		// stack a SECOND offer for a source whose first is still coming up (that killed the first).
-		if rc.Occupied(now) {
-			active[rc.Peer+"\x00"+rc.SourceID] = true
+		k := rc.Peer + "\x00" + rc.SourceID
+		if old, ok := recv[k]; !ok || rc.Since.After(old.Since) {
+			recv[k] = rc // newest session per source
 		}
 	}
 	avail := map[string]bool{}
+	unavail := map[string]string{}
 	geomChanged := false
 	for _, s := range r.ReceiveControl.RemoteVideoSources() {
-		avail[s.Peer+"\x00"+s.Desc.ID] = true
+		k := s.Peer + "\x00" + s.Desc.ID
+		avail[k] = true
+		if s.Desc.Unavailable != "" {
+			unavail[k] = s.Desc.Unavailable
+		}
 		// Persist the nominal geometry of remembered sources so the destination can be claimed at the
 		// next start before any advert arrives (1a). Advert size = nominal; coded size never shows here.
 		r.mu.Lock()
@@ -323,44 +439,105 @@ func (r *rememberingReceives) reconcile() {
 	r.mu.Lock()
 	wanted = append(wanted[:0], r.cfg.Features.MediaLink.RememberedReceives...) // seen/superseded updates
 	r.mu.Unlock()
+	keys := map[string]bool{}
 	for _, w := range wanted {
 		key := w.Peer + "\x00" + w.SourceID
-		b := r.backoffFor(key)
-		if w.Paused {
-			r.clearHold(key)
-			continue // explicit stop: kept, never auto-reactivated until resumed
-		}
-		if active[key] {
-			r.clearHold(key)
-			r.noteLive(b, now) // live: arm the stable-reset timer; reset backoff once stable
-			continue
-		}
-		b.liveSince = time.Time{} // not live: restart the stability clock for the next up period
-		if !avail[key] {
-			r.clearHold(key) // a hold is only meaningful while the source is offered
-			continue         // source PC has not advertised it (yet): wait, do not burn a backoff step
-		}
-		if now.Before(b.next) {
-			continue // backing off from a recent attempt
-		}
-		if _, err := r.ReceiveControl.StartReceive(w.Peer, w.SourceID); err != nil {
-			if mediaroute.IsHeld(err) {
-				// Pre-offer VRAM hold: nothing was sent to the source PC; re-check admission locally on a
-				// short fixed cadence (cheap) so the route comes up promptly once VRAM is freed. The hold
-				// is logged by mediaroute on entry/exit, not per tick; its numbers are kept for ctl/UI.
-				b.next = now.Add(reoffHeldRecheck)
-				r.noteHold(key, err)
-				continue
-			}
-			r.armBackoff(b, now)
-			r.log.Debug("mediaroute", "auto-reactivate deferred", map[string]any{
-				"peer": w.Peer, "source": w.SourceID, "err": err.Error()})
-			continue
-		}
+		keys[key] = true
+		r.step(w, key, recv, avail, unavail, now)
+	}
+	r.pruneStates(keys)
+}
+
+// step advances one remembered entry's state machine (reconcile goroutine).
+func (r *rememberingReceives) step(w config.RememberedReceive, key string, recv map[string]mediaroute.Receive,
+	avail map[string]bool, unavail map[string]string, now time.Time) {
+	b := r.backoffFor(key)
+	rc, hasRecv := recv[key]
+	set := func(st, reason string) { r.setState(w, key, st, reason, b.next, now) }
+	switch {
+	case w.Paused:
 		r.clearHold(key)
-		r.armBackoff(b, now) // provisional: don't re-offer again until it has had a chance to come up
+		set(StatePaused, "")
+		return
+	case w.SupersededBy != "" && !r.up(w.Peer):
+		r.clearHold(key)
+		set(StateSuperseded, "address now answered by paired node "+w.SupersededBy)
+		return
+	}
+	if hasRecv && rc.Occupied(now) {
+		r.clearHold(key)
+		switch {
+		case !rc.Active:
+			set(StateOffering, "")
+		case rc.NoSignal != "":
+			b.liveSince = time.Time{} // no frames: not a stable route, keep the backoff
+			set(StateNoSignal, rc.NoSignal)
+		default:
+			r.noteLive(b, now) // live + frames: arm the stable-reset timer
+			set(StateLive, "")
+		}
+		return
+	}
+	b.liveSince = time.Time{} // not live: restart the stability clock for the next up period
+	if hasRecv && rc.Refused != "" && !b.refusedSeen[rc.Session] {
+		// The last offer was refused / unanswered: back off on the refusal cap, log each reason once.
+		r.armRefused(b, now)
+		b.markRefused(rc.Session)
+		if b.lastReason != rc.Refused {
+			b.lastReason = rc.Refused
+			r.log.Warn("mediaroute", "remembered source offer refused - backing off", map[string]any{
+				"peer": w.Peer, "source": w.SourceID, "reason": rc.Refused, "retryIn": b.next.Sub(now).Round(time.Second).String()})
+		}
+	}
+	switch {
+	case !avail[key]:
+		r.clearHold(key) // a hold is only meaningful while the source is offered
+		if !r.up(w.Peer) {
+			reason := ""
+			if w.Stale(now) {
+				reason = "not seen since " + time.Unix(w.LastSeen, 0).Format("2006-01-02")
+			}
+			set(StateWaitingPeer, reason)
+		} else {
+			set(StateNoSource, "")
+		}
+		return // source PC has not advertised it (yet): wait, do not burn a backoff step
+	case unavail[key] != "":
+		r.clearHold(key)
+		set(StateUnavailable, unavail[key]) // the sender would refuse: do not offer, wait for the advert
+		return
+	}
+	if now.Before(b.next) {
+		if b.lastReason != "" {
+			set(StateRefused, b.lastReason)
+		} else {
+			set(StateBackoff, "")
+		}
+		return
+	}
+	if _, err := r.ReceiveControl.StartReceive(w.Peer, w.SourceID); err != nil {
+		if mediaroute.IsHeld(err) {
+			// Pre-offer VRAM hold: nothing was sent to the source PC; re-check admission locally on a
+			// short fixed cadence (cheap) so the route comes up promptly once VRAM is freed. The hold
+			// is logged by mediaroute on entry/exit, not per tick; its numbers are kept for ctl/UI.
+			b.next = now.Add(reoffHeldRecheck)
+			r.noteHold(key, err)
+			set(StateHeld, "VRAM")
+			return
+		}
+		r.armBackoff(b, now)
+		set(StateBackoff, err.Error())
+		r.log.Debug("mediaroute", "auto-reactivate deferred", map[string]any{
+			"peer": w.Peer, "source": w.SourceID, "err": err.Error()})
+		return
+	}
+	r.clearHold(key)
+	r.armBackoff(b, now) // provisional: don't re-offer again until it has had a chance to come up
+	b.attempts++
+	set(StateOffering, "")
+	if b.attempts == 1 || b.attempts&(b.attempts-1) == 0 { // 1, 2, 4, 8 ... : a stuck source never floods the log
 		r.log.Info("mediaroute", "auto-reactivated remembered remote source", map[string]any{
-			"peer": w.Peer, "source": w.SourceID, "name": w.Name})
+			"peer": w.Peer, "source": w.SourceID, "name": w.Name, "attempt": b.attempts})
 	}
 }
 
@@ -443,7 +620,7 @@ func (r *rememberingReceives) trackSeen(wanted []config.RememberedReceive, avail
 
 // resetOnReconnect clears the re-offer backoff of every remembered source whose peer link just came
 // back (down -> up): a flap must not leave a route waiting out a 30 s backoff step.
-func (r *rememberingReceives) resetOnReconnect(wanted []config.RememberedReceive) {
+func (r *rememberingReceives) resetOnReconnect(wanted []config.RememberedReceive, now time.Time) {
 	if r.peerUp == nil {
 		return
 	}
@@ -452,7 +629,12 @@ func (r *rememberingReceives) resetOnReconnect(wanted []config.RememberedReceive
 	}
 	for _, w := range wanted {
 		up := r.peerUp(w.Peer)
-		if up && !r.wasUp[w.Peer] {
+		was, seen := r.wasUp[w.Peer]
+		if up && seen && !was && now.Sub(r.lastReset[w.Peer]) >= reoffFlapGuard {
+			if r.lastReset == nil {
+				r.lastReset = map[string]time.Time{}
+			}
+			r.lastReset[w.Peer] = now
 			for _, x := range wanted {
 				if x.Peer == w.Peer {
 					if b := r.backoff[x.Peer+"\x00"+x.SourceID]; b != nil {
@@ -487,8 +669,12 @@ func (r *rememberingReceives) armBackoff(b *reoffBackoff, now time.Time) {
 		b.interval = reoffBase
 	}
 	b.next = now.Add(b.interval)
-	if b.interval *= 2; b.interval > reoffCap {
-		b.interval = reoffCap
+	limit := reoffCap
+	if b.lastReason != "" {
+		limit = reoffRefusedCap // a refusing sender keeps the longer cap until a stable route clears it
+	}
+	if b.interval *= 2; b.interval > limit {
+		b.interval = limit
 	}
 }
 
@@ -500,6 +686,7 @@ func (r *rememberingReceives) noteLive(b *reoffBackoff, now time.Time) {
 	if now.Sub(b.liveSince) >= reoffResetStable {
 		b.interval = reoffBase
 		b.next = time.Time{}
+		b.attempts, b.lastReason = 0, ""
 	}
 }
 

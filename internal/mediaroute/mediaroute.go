@@ -161,7 +161,7 @@ const receiveEstablishGrace = 8 * time.Second
 // LIVE, or still establishing (never came up AND within the establish grace). A route that came up
 // then DIED (EverUp && !Active) is NOT occupied - it is re-offered fast.
 func (r Receive) Occupied(now time.Time) bool {
-	return r.Active || (!r.EverUp && now.Sub(r.Since) < receiveEstablishGrace)
+	return r.Active || (!r.EverUp && r.Refused == "" && now.Sub(r.Since) < receiveEstablishGrace) // a refused offer is not in flight
 }
 
 // Manager owns the share scanner + receive bookkeeping. Safe for concurrent use.

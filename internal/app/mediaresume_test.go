@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +20,9 @@ type fakeRecv struct {
 	avail  []mediaroute.RemoteSource
 	recvs  []mediaroute.Receive
 	starts int
-	held   bool // StartReceive answers a pre-offer VRAM hold
+	held   bool             // StartReceive answers a pre-offer VRAM hold
+	refuse string           // sender refuses every offer with this reason
+	clock  func() time.Time // Since source (nil = time.Now)
 	// DestinationControl calls (stop != forget).
 	stopped, paused, released []string
 }
@@ -50,9 +54,18 @@ func (f *fakeRecv) StartReceive(peer, src string) (string, error) {
 	if f.held {
 		return "", errors.New(`mediaroute: held: "VRC": VRAM budget refuses the receive - no offer sent |hold={"sender":"rave-mate link VRC","since":"2026-11-13T20:00:00Z","freeMB":140,"needMB":226,"requiredMB":290,"policy":"balanced","reason":"insufficient VRAM","nextRetry":"2026-11-13T20:00:02Z"}`)
 	}
-	// Models an in-flight offer: a receive entry exists immediately (Since now), not yet live/up.
-	f.recvs = append(f.recvs, mediaroute.Receive{Session: "sess", Peer: peer, SourceID: src, Since: time.Now()})
-	return "sess", nil
+	// Models an in-flight offer: a receive entry exists immediately (Since now), not yet live/up. A
+	// refusing sender (f.refuse) answers at once: the receive carries the reason.
+	sess := "sess"
+	if f.starts > 1 {
+		sess = fmt.Sprintf("sess%d", f.starts)
+	}
+	since := time.Now()
+	if f.clock != nil {
+		since = f.clock()
+	}
+	f.recvs = append(f.recvs, mediaroute.Receive{Session: sess, Peer: peer, SourceID: src, Since: since, Refused: f.refuse})
+	return sess, nil
 }
 
 func newRR(f *fakeRecv, remembered ...config.RememberedReceive) *rememberingReceives {
@@ -312,5 +325,119 @@ func TestSupersededReleasesDestinationOnce(t *testing.T) {
 	rr.reconcile()
 	if r, _ := ml.FindReceive("f949", "spout:VRCSender1"); r.SupersededBy != "" {
 		t.Fatalf("returning peer must clear SupersededBy: %+v", r)
+	}
+}
+
+// One clear state per remembered entry (defect 5), table-driven.
+func TestReceiveStateTable(t *testing.T) {
+	now := time.Now()
+	avail := func(unavail string) []mediaroute.RemoteSource {
+		s := srcAvail("p1", "cam")
+		s.Desc.Unavailable = unavail
+		return []mediaroute.RemoteSource{s}
+	}
+	cases := []struct {
+		name   string
+		entry  config.RememberedReceive
+		up     bool
+		avail  []mediaroute.RemoteSource
+		recvs  []mediaroute.Receive
+		state  string
+		offers int
+	}{
+		{"paused", config.RememberedReceive{Paused: true}, true, avail(""), nil, StatePaused, 0},
+		{"superseded", config.RememberedReceive{SupersededBy: "cze9"}, false, nil, nil, StateSuperseded, 0},
+		{"peer down", config.RememberedReceive{}, false, nil, nil, StateWaitingPeer, 0},
+		{"peer up, no source", config.RememberedReceive{}, true, nil, nil, StateNoSource, 0},
+		{"source unavailable", config.RememberedReceive{}, true, avail("capture device not delivering"), nil, StateUnavailable, 0},
+		{"offer", config.RememberedReceive{}, true, avail(""), nil, StateOffering, 1},
+		{"live", config.RememberedReceive{}, true, avail(""), []mediaroute.Receive{{Session: "s", Peer: "p1", SourceID: "cam", Active: true, EverUp: true, Since: now}}, StateLive, 0},
+		{"no signal", config.RememberedReceive{}, true, avail(""), []mediaroute.Receive{{Session: "s", Peer: "p1", SourceID: "cam", Active: true, EverUp: true, Since: now, NoSignal: "0 frames for 12s"}}, StateNoSignal, 0},
+	}
+	for _, c := range cases {
+		f := &fakeRecv{avail: c.avail, recvs: c.recvs}
+		e := c.entry
+		e.Peer, e.SourceID, e.Name = "p1", "cam", "cam"
+		rr := newRR(f, e)
+		up := c.up
+		rr.peerUp = func(string) bool { return up }
+		rr.clock = func() time.Time { return now }
+		rr.reconcile()
+		st := rr.ReceiveStates()
+		if len(st) != 1 || st[0].State != c.state || f.starts != c.offers {
+			t.Errorf("%s: states=%+v starts=%d want %q/%d", c.name, st, f.starts, c.state, c.offers)
+		}
+	}
+}
+
+// A sender that refuses every offer is retried on a growing, capped backoff - not every 9 s forever
+// (incident 2026-12-03: "receive offered" + "auto-reactivated" every 9 s with no route up).
+func TestRefusedOffersBackOffBounded(t *testing.T) {
+	now := time.Now()
+	f := &fakeRecv{avail: []mediaroute.RemoteSource{srcAvail("p1", "cam")}, refuse: "video encoders not ready on the sender",
+		clock: func() time.Time { return now }}
+	rr := newRR(f, config.RememberedReceive{Peer: "p1", SourceID: "cam", Name: "cam"})
+	rr.clock = func() time.Time { return now }
+	var at []time.Duration
+	start := now
+	for i := 0; i < 300; i++ { // 5 min of 1 s ticks
+		before := f.starts
+		rr.reconcile()
+		if f.starts != before {
+			at = append(at, now.Sub(start))
+		}
+		now = now.Add(time.Second)
+	}
+	if len(at) > 9 {
+		t.Fatalf("refused source offered %d times in 5 min (want bounded backoff): %v", len(at), at)
+	}
+	last := at[len(at)-1] - at[len(at)-2]
+	if last < reoffRefusedCap || last > reoffRefusedCap+2*time.Second {
+		t.Fatalf("backoff not at its cap: last gap %v (offers at %v)", last, at)
+	}
+	if st := rr.ReceiveStates(); st[0].State != StateRefused || st[0].Reason == "" || st[0].NextTry.IsZero() {
+		t.Fatalf("state: %+v", st)
+	}
+}
+
+// A flapping peer link resets the backoff at most once per reoffFlapGuard.
+func TestReconnectResetFlapGuard(t *testing.T) {
+	now := time.Now()
+	f := &fakeRecv{}
+	rr := newRR(f, config.RememberedReceive{Peer: "p1", SourceID: "cam"})
+	rr.clock = func() time.Time { return now }
+	up := true
+	rr.peerUp = func(string) bool { return up }
+	rr.reconcile()
+	b := rr.backoffFor("p1\x00cam")
+	flap := func() {
+		b.next, b.interval = now.Add(time.Hour), reoffCap
+		up = false
+		rr.reconcile()
+		now = now.Add(time.Second)
+		up = true
+		rr.reconcile()
+		now = now.Add(time.Second)
+	}
+	flap()
+	if b.interval != reoffBase {
+		t.Fatal("first reconnect must reset")
+	}
+	flap()
+	if b.interval == reoffBase {
+		t.Fatal("second reconnect inside the flap guard must not reset")
+	}
+}
+
+func TestFormatReceiveStates(t *testing.T) {
+	now := time.Unix(2_000_000_000, 0)
+	out := formatReceiveStates([]ReceiveState{
+		{Peer: "f949abcdef", SourceID: "spout:VRCSender1", Sender: "rave-mate link VRCSender1", State: StateSuperseded, Reason: "address now answered by paired node cze9", Since: now},
+		{Peer: "cze9abcdef", SourceID: "webcam", Sender: "rave-mate link Webcam", State: StateRefused, Reason: "source unavailable on the sender: x", Since: now, NextTry: now.Add(20 * time.Second)},
+	}, now)
+	for _, want := range []string{"remembered receives:", "superseded: address now answered", "route-forget removes", "offer refused: source unavailable", "next try in 20s"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
 	}
 }
