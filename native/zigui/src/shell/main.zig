@@ -24,6 +24,7 @@ const winshell = @import("winshell.zig");
 
 test {
     _ = @import("focus.zig");
+    _ = @import("focuslog.zig");
 }
 
 const max_frame_line: usize = 64 << 20;

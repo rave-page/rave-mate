@@ -14,6 +14,7 @@ const sync = @import("sync.zig");
 const png = @import("png.zig");
 const sf = @import("surfaces.zig");
 const focus = @import("focus.zig");
+const focuslog = @import("focuslog.zig");
 
 // ── Win32 ────────────────────────────────────────────────────────────────────
 
@@ -54,6 +55,14 @@ extern "user32" fn DestroyWindow(HWND) callconv(.winapi) i32;
 extern "user32" fn ShowWindow(HWND, i32) callconv(.winapi) i32;
 extern "user32" fn SetForegroundWindow(HWND) callconv(.winapi) i32;
 extern "user32" fn IsIconic(HWND) callconv(.winapi) i32;
+extern "user32" fn GetWindowThreadProcessId(HWND, ?*u32) callconv(.winapi) u32;
+extern "user32" fn GetLastInputInfo(*LastInputInfo) callconv(.winapi) i32;
+extern "kernel32" fn GetTickCount() callconv(.winapi) u32;
+extern "kernel32" fn OpenProcess(u32, i32, u32) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn OpenThread(u32, i32, u32) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn GetProcessIdOfThread(?*anyopaque) callconv(.winapi) u32;
+extern "kernel32" fn QueryFullProcessImageNameW(?*anyopaque, u32, [*]u16, *u32) callconv(.winapi) i32;
+const LastInputInfo = extern struct { cbSize: u32 = @sizeOf(LastInputInfo), dwTime: u32 = 0 };
 extern "user32" fn PostMessageW(HWND, u32, usize, isize) callconv(.winapi) i32;
 extern "user32" fn PostQuitMessage(i32) callconv(.winapi) void;
 extern "user32" fn GetMessageW(*MSG, HWND, u32, u32) callconv(.winapi) i32;
@@ -551,6 +560,14 @@ pub const Shell = struct {
     mouse_tracked: bool = false, // WM_MOUSELEAVE armed
     surf_pump: bool = false, // the P3 present timer is running
     buttons_down: u32 = 0, // held-button bitmask; drives SetCapture/ReleaseCapture on drags
+
+    // focus-gain evidence (focuslog.zig; window thread only)
+    fl: focuslog.Limiter = .{},
+    last_ui: []const u8 = "", // tag of the last UiMsg handled
+    last_ui_ms: i64 = -1,
+    our_input_ms: i64 = -1, // last mouse/key/WM_MOUSEACTIVATE on our window
+    prev_app_pid: u32 = 0, // owner of the app that lost activation (WM_ACTIVATEAPP)
+    last_activate_ms: i64 = -1_000_000,
 
     focused: bool = false,
     minimized: bool = false,
@@ -1398,6 +1415,13 @@ fn parseHexColor(s: []const u8) ?u32 {
 
 const wm_size = 0x0005;
 const wm_activate = 0x0006;
+const wm_setfocus = 0x0007;
+const wm_activateapp = 0x001C;
+const wm_mouseactivate = 0x0021;
+const wm_nclbuttondown = 0x00A1;
+const wm_ncrbuttondown = 0x00A4;
+const wm_keydown = 0x0100;
+const wm_syskeydown = 0x0104;
 const wm_close = 0x0010;
 const wm_showwindow = 0x0018;
 const wm_entersizemove = 0x0231;
@@ -1407,6 +1431,60 @@ const wm_moving = 0x0216;
 const wm_capturechanged = 0x0215;
 const wm_destroy = 0x0002;
 const size_minimized = 1;
+
+fn nowMs() i64 {
+    return @intCast(GetTickCount64());
+}
+
+/// logFocus emits one rate-limited focuslog line when our window gains activation (activate) or
+/// keyboard focus without a fresh activation (setfocus). other = window that lost it.
+fn logFocus(sh: *Shell, activate: bool, other: HWND) void {
+    const now = nowMs();
+    if (activate) {
+        sh.last_activate_ms = now;
+    } else if (now - sh.last_activate_ms < focuslog.min_gap_ms) {
+        return; // the activate line already covers this focus change
+    }
+    const supp = sh.fl.admit(now) orelse return;
+    var pid: u32 = 0;
+    if (other != 0) _ = GetWindowThreadProcessId(other, &pid);
+    if (pid == 0) pid = sh.prev_app_pid;
+    var exe_buf: [1024]u8 = undefined; // 260 UTF-16 units x 3 UTF-8 bytes
+    var lii: LastInputInfo = .{};
+    const sys_age: i64 = if (GetLastInputInfo(&lii) != 0) @as(i64, GetTickCount() -% lii.dwTime) else -1;
+    const ev: focuslog.Event = .{
+        .kind = if (activate) "activate" else "setfocus",
+        .other_hwnd = other,
+        .other_pid = pid,
+        .other_exe = exeName(pid, &exe_buf),
+        .last_ui = sh.last_ui,
+        .last_ui_age_ms = if (sh.last_ui_ms < 0) -1 else now - sh.last_ui_ms,
+        .our_input_age_ms = if (sh.our_input_ms < 0) -1 else now - sh.our_input_ms,
+        .sys_input_age_ms = sys_age,
+        .suppressed = supp,
+    };
+    var buf: [768]u8 = undefined;
+    const level: u8 = if (focuslog.classify(ev.our_input_age_ms, ev.sys_input_age_ms) == .no_user_input) 2 else 1;
+    sh.em.log(level, focuslog.format(&buf, ev));
+}
+
+/// exeName resolves a pid to its image basename ("" when unknown/denied).
+fn exeName(pid: u32, out: []u8) []const u8 {
+    if (pid == 0) return "";
+    const h = OpenProcess(0x1000, 0, pid) orelse return ""; // PROCESS_QUERY_LIMITED_INFORMATION
+    defer _ = CloseHandle(h);
+    var w: [260]u16 = undefined;
+    var n: u32 = w.len;
+    if (QueryFullProcessImageNameW(h, 0, &w, &n) == 0) return "";
+    const len = std.unicode.utf16LeToUtf8(out, w[0..n]) catch return "";
+    return focuslog.baseName(out[0..len]);
+}
+
+fn pidOfThread(tid: u32) u32 {
+    const h = OpenThread(0x0800, 0, tid) orelse return 0; // THREAD_QUERY_LIMITED_INFORMATION
+    defer _ = CloseHandle(h);
+    return GetProcessIdOfThread(h);
+}
 
 fn emitWin(sh: *Shell) void {
     sh.em.event("win", .{ .focused = sh.focused, .minimized = sh.minimized, .sizeMove = sh.size_move, .hidden = false });
@@ -1496,6 +1574,10 @@ fn forwardMouse(sh: *Shell, hwnd: HWND, msg: u32, wp: usize, lp: isize) ?isize {
 
 fn wndProc(hwnd: HWND, msg: u32, wp: usize, lp: isize) callconv(.winapi) isize {
     const sh = g orelse return DefWindowProcW(hwnd, msg, wp, lp);
+    switch (msg) { // before forwardMouse: visual hosting consumes mouse messages
+        wm_mouseactivate, wm_nclbuttondown, wm_ncrbuttondown, wm_lbuttondown, wm_rbuttondown, wm_mbuttondown, wm_xbuttondown, wm_keydown, wm_syskeydown => sh.our_input_ms = nowMs(),
+        else => {},
+    }
     if (sh.visual_hosting) {
         if (forwardMouse(sh, hwnd, msg, wp, lp)) |r| return r;
     }
@@ -1519,6 +1601,11 @@ fn wndProc(hwnd: HWND, msg: u32, wp: usize, lp: isize) callconv(.winapi) isize {
         wm_app_frame => {
             const boxed: *UiMsg = @ptrFromInt(@as(usize, @bitCast(lp)));
             defer sh.gpa.destroy(boxed);
+            sh.last_ui = switch (boxed.*) {
+                .show => |a| if (a) "show+activate" else "show-noactivate",
+                else => @tagName(boxed.*),
+            };
+            sh.last_ui_ms = nowMs();
             switch (boxed.*) {
                 .doc => |htmlv| {
                     navigateTo(sh, htmlv);
@@ -1584,7 +1671,12 @@ fn wndProc(hwnd: HWND, msg: u32, wp: usize, lp: isize) callconv(.winapi) isize {
                 emitWin(sh);
             }
         },
+        wm_activateapp => {
+            if (wp != 0) sh.prev_app_pid = pidOfThread(@truncate(@as(usize, @bitCast(lp))));
+        },
+        wm_setfocus => logFocus(sh, false, wp),
         wm_activate => {
+            if ((wp & 0xffff) != 0) logFocus(sh, true, @bitCast(lp));
             sh.focused = (wp & 0xffff) != 0;
             emitWin(sh);
             if (sh.focused) {
