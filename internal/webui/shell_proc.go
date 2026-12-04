@@ -354,11 +354,13 @@ func (s *procShell) onChildReady() {
 		}
 		return
 	}
-	s.log.Warn("webui", "webview child restarted - rebuilding the page from state", map[string]any{
-		"generation": s.gens.Load(),
-	})
 	if activate { // re-attach after a close: user-initiated, come up in front
+		s.log.Info("webui", "window reopened - rebuilding the page from state", map[string]any{"generation": s.gens.Load()})
 		s.sendDirect(procEvShow, procShow{Activate: true})
+	} else {
+		s.log.Warn("webui", "webview child restarted - rebuilding the page from state", map[string]any{
+			"generation": s.gens.Load(),
+		})
 	}
 	if s.onReattach != nil {
 		go s.onReattach()

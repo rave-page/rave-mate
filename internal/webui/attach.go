@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"rave.page/mate/internal/sessionenv"
+	"rave.page/mate/internal/sysexec"
 	"rave.page/mate/internal/ui"
 )
 
@@ -75,6 +76,7 @@ func runProbe(exe string) (bool, string) {
 	defer cancel()
 	var out bytes.Buffer
 	cmd := exec.CommandContext(ctx, exe, "--probe")
+	sysexec.Hide(cmd)
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
 	line := firstLine(out.String())
