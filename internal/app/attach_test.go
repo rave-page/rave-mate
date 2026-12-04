@@ -13,17 +13,32 @@ import (
 )
 
 type fakeFrontend struct {
-	mu      sync.Mutex
-	opens   []sessionenv.Vars
-	fail    error
-	stopped bool
-	open    bool
+	frontend // ctl seam; methods a test does not override panic (never reached)
+	mu       sync.Mutex
+	opens    []sessionenv.Vars
+	fail     error
+	stopped  bool
+	open     bool
+	clicks   []string
 }
 
 func (f *fakeFrontend) WindowOpen() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.open
+}
+
+func (f *fakeFrontend) Snapshot() string { return "tab live\n" }
+
+func (f *fakeFrontend) Click(q string) bool {
+	f.mu.Lock()
+	f.clicks = append(f.clicks, q)
+	f.mu.Unlock()
+	return true
+}
+
+func (f *fakeFrontend) Screenshot(string) error {
+	return errors.New("screenshot not supported by the Linux window child")
 }
 
 func (f *fakeFrontend) AttachWindow(v sessionenv.Vars, _ time.Duration) error {

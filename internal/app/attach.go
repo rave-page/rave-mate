@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -37,6 +38,16 @@ const (
 	uiTokProbing = "ui=probing"
 	uiTokNone    = "ui=none"
 )
+
+// STATUS token for the window itself, beside the capability token: window=open | window=closed.
+const (
+	winTokOpen   = "window=open"
+	winTokClosed = "window=closed"
+)
+
+// noWindowReply is the ctl reply to a UI command while no window is up (service detached, or a
+// windowed Linux instance whose window the user closed).
+const noWindowReply = "no window attached - launch rave-mate or `rave-mate ctl show`"
 
 // attachFrontend is the lazily-built UI (webui.UI) as the attacher needs it.
 type attachFrontend interface {
@@ -145,6 +156,14 @@ func (a *uiAttach) current() attachFrontend {
 	return a.cur
 }
 
+// windowToken is the STATUS window token (never blocks on the child).
+func (a *uiAttach) windowToken() string {
+	if f := a.current(); f != nil && f.WindowOpen() {
+		return winTokOpen
+	}
+	return winTokClosed
+}
+
 // reshow serves a bare SHOW (no session env: pre-attach client, tray-less raise): raise the open
 // window, else reopen on the last attaching session. "" = done; else why not.
 func (a *uiAttach) reshow() string {
@@ -199,4 +218,18 @@ func requestAttach(getenv func(string) string) (string, error) {
 	}
 	out, err := SendMultiTimeout(attachCmd+" "+tok, attachReplyWait)
 	return strings.TrimSpace(out), err
+}
+
+// ShowWindow is `ctl show`: on Linux with a desktop session it ATTACHes with that session's env (a
+// detached service / closed window opens HERE; same-uid checked by the holder); else plain SHOW.
+func ShowWindow() (string, error) {
+	return showWindow(attachSupported, os.Getenv, requestAttach, Send)
+}
+
+func showWindow(linux bool, getenv func(string) string, attach func(func(string) string) (string, error),
+	send func(string) (string, error)) (string, error) {
+	if linux && sessionenv.Collect(getenv).Validate() == nil {
+		return attach(getenv)
+	}
+	return send(showMsg)
 }

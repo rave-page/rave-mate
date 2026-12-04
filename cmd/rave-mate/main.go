@@ -540,6 +540,12 @@ func remotePprofArgs(args []string, name string) (path string, seconds int, node
 }
 
 // runCtl talks to a running instance over the control socket.
+// uiReplyOK: a ctl UI command's reply is not the holder's "no window" gate (app uiCommand) nor a
+// failed capture - those exit 1 so scripts notice.
+func uiReplyOK(resp string) bool {
+	return !strings.HasPrefix(resp, "error: ") && !strings.HasPrefix(resp, "failed: ")
+}
+
 func runCtl(args []string) int {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: rave-mate ctl <status|snapshot|logs|show|tab NAME|quit|\n"+
@@ -562,11 +568,21 @@ func runCtl(args []string) int {
 		return 2
 	}
 	switch args[0] {
-	case "status", "show", "quit", "sync-library", "library-sync-status", "media-sync-status",
+	case "show": // Linux: opens the window on THIS desktop session (attach), else raises it
+		resp, err := app.ShowWindow()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ctl:", err)
+			return 1
+		}
+		fmt.Println(resp)
+		if resp != "ok" {
+			return 1
+		}
+	case "status", "quit", "sync-library", "library-sync-status", "media-sync-status",
 		"sync-playlists", "playlist-sync-status", "libsync-status", "libsync-list", "libsync-auto-status", "vrperf", "obs-sync-status", "list-peers", "gpu-selftest",
 		"tc-status", "tc-start", "tc-stop", "ablelink-status", "ablelink-resync":
 		resp, err := app.Send(map[string]string{
-			"status": "STATUS", "show": "SHOW", "quit": "QUIT",
+			"status": "STATUS", "quit": "QUIT",
 			"sync-library": "SYNC-LIBRARY", "library-sync-status": "LIBRARY-SYNC-STATUS",
 			"media-sync-status": "MEDIA-SYNC-STATUS",
 			"sync-playlists":    "SYNC-PLAYLISTS", "playlist-sync-status": "PLAYLIST-SYNC-STATUS",
@@ -891,6 +907,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Print(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "resize":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl resize <w>x<h>  (e.g. 400x800)")
@@ -902,6 +921,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "scroll": // scroll the main content pane (webview; verification aid)
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl scroll <y-px>")
@@ -913,6 +935,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "click":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl click <label substring>")
@@ -924,6 +949,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "act": // post a raw UI action through the page act pipeline (webview renderer)
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, `usage: rave-mate ctl act <act> [val]  (act with spaces: quote it - act '"ce-open:C:\My Music\a.flac"' [val]; \" = literal quote, other backslashes verbatim)`)
@@ -935,6 +963,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "drag": // real pointer gesture: reaches [data-actpos] surfaces that tap's click() cannot
 		if len(args) < 3 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl drag <x> <y> [<x2> <y2>]")
@@ -950,6 +981,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "tap":
 		if len(args) < 3 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl tap <x> <y>")
@@ -961,6 +995,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "tap2":
 		if len(args) < 3 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl tap2 <x> <y>  (right-click)")
@@ -972,6 +1009,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "type":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl type <text...>")
@@ -983,6 +1023,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "read":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl read <label substring>")
@@ -994,6 +1037,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "set":
 		if len(args) < 3 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl set <label substring> <value...>")
@@ -1007,6 +1053,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "screenshot":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl screenshot <path.png>")
@@ -1018,6 +1067,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "surface-test": // native render surface: the hole (P2) and the frame producer (P3)
 		sub := "stats"
 		if len(args) > 1 {
@@ -1068,6 +1120,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "screenshot-region":
 		if len(args) < 6 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl screenshot-region <path.png> <x> <y> <w> <h>")
@@ -1079,6 +1134,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "screenshot-vr": // capture the SteamVR VR-View mirror window (opt-in: VROverlay.vrViewCapture)
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl screenshot-vr <path.png>")
@@ -1210,6 +1268,9 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
+		if !uiReplyOK(resp) {
+			return 1
+		}
 	case "logs":
 		out := os.Stdout
 		tailN := -1 // >=0 → non-following dump of the last N ring lines (`-n N`)

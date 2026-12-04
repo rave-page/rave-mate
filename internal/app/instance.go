@@ -39,43 +39,44 @@ type Control interface {
 	Quit()
 	SelectTab(name string) (bool, []string) // ok, available names
 	Status() string
-	Snapshot() string                                      // text tree of the rendered UI (empty in service mode)
-	Resize(w, h float32) bool                              // set the window size (viewport); false in service mode
-	Scroll(y float32) bool                                 // scroll the main content pane to y px (webview only); false otherwise
-	Click(query string) bool                               // tap a button/check/tab by label; false if no match / service mode
-	Act(act, val string) bool                              // post a raw UI action through the page act pipeline (webview renderer only)
-	Tap(x, y float32) bool                                 // tap the topmost leaf at canvas coords; false if no hit / service mode
-	Drag(x, y, x2, y2 float32) bool                        // real pointer gesture (down→move→up) on the [data-actpos] surface at (x,y)
-	TapSecondary(x, y float32) bool                        // right-click: fire the deepest SecondaryTappable (context menus); false if no hit / service
-	Type(text string) bool                                 // append text to the focused Entry; false if no entry / service mode
-	Read(query string) (string, bool)                      // current value of a leaf matched by label; ("", false) on miss / service
-	Set(query, value string) bool                          // mutate Entry/Select/Check matched by label; false on miss / service
-	SurfaceTest(args string) string                        // drive the window child's native render surface (ctl surface-test on|off|card|stats|reset); status line
-	Screenshot(path string) bool                           // capture the window to a PNG at path; false on failure / service mode
-	ScreenshotAll(dir string) string                       // sweep EVERY tab (+scroll positions) to PNGs + report.txt in dir; status line
-	ScreenshotRegion(path string, x, y, w, h float32) bool // capture a sub-rect; false on failure / service
-	ScreenshotVR(path string) bool                         // capture the SteamVR VR-View mirror window to a PNG; false if opt-in off / not found / non-windows
-	GioSnapshot(windowID string) string                    // Gio surfaces: labeled-control tree of one window; "" lists open windows
-	GioTap(windowID, controlID string) string              // Gio surfaces: queue a control activation; status line
-	ListPeers() string                                     // connected paired peers (nodeID/nick/status), one per line
-	Peers() string                                         // discovered + remembered + connected peers (nodeID/name/addr/state[/SAS/initiator])
-	Pair(target string) string                             // initiate pairing with a discovered nodeID|name or a direct host:port; prints the SAS (bounded wait)
-	PairConfirm(nodeID string, accept bool) string         // local human's SAS verdict (same path as the UI confirm); never auto-accepts
-	Unpair(nodeID string) string                           // forget a remembered peer + close any live link
-	MediaSources() string                                  // local advertised sources + remote source adverts per peer
-	Routes() string                                        // active routes both directions: transport/codec/geometry/fps/bitrate + UDP stats + per-stage interval histograms
-	MediaPerf() string                                     // media-plane Go GC/scheduler pause distributions (STEP-0 hang evidence)
-	RouteStart(peer, source string) string                 // receiving side: request peer's source (same path as the UI)
-	RouteStop(peer, source string) string                  // receiving side: stop a route by source name, or "all"
-	RouteCap(peer, arg string) string                      // receiving side: show/set a received source's per-source caps
-	RouteResume(peer, source string) string                // receiving side: resume a paused remembered receive
-	RouteForget(peer, source string) string                // receiving side: forget a remembered receive (route + destination + entry)
-	RemoteScreenshot(nodeID, path string, vr bool) string  // screenshot a paired peer's app window (vr=VR-View) to a local PNG; status line
-	VRInputDiag() string                                   // this instance's SteamVR Input action/binding diagnostic
-	RemoteVRInputDiag(nodeID string) string                // a paired peer's VR input/binding diagnostic (nodeID "" = first connected)
-	Perf() string                                          // this instance's perf-diagnosis report (perfmon rings + system + probes; samples ~1s)
-	EncoderScan() string                                   // encoder-contention scan + affinity plan preview (ctl encoder-scan; read-only)
-	PipewireNodes() string                                 // discovered PipeWire video nodes + which are capturable (ctl pw-nodes; Linux sender)
+	Snapshot() string                                        // text tree of the rendered UI (empty in service mode)
+	Resize(w, h float32) bool                                // set the window size (viewport); false in service mode
+	Scroll(y float32) bool                                   // scroll the main content pane to y px (webview only); false otherwise
+	Click(query string) bool                                 // tap a button/check/tab by label; false if no match / service mode
+	Act(act, val string) bool                                // post a raw UI action through the page act pipeline (webview renderer only)
+	Tap(x, y float32) bool                                   // tap the topmost leaf at canvas coords; false if no hit / service mode
+	Drag(x, y, x2, y2 float32) bool                          // real pointer gesture (down→move→up) on the [data-actpos] surface at (x,y)
+	TapSecondary(x, y float32) bool                          // right-click: fire the deepest SecondaryTappable (context menus); false if no hit / service
+	Type(text string) bool                                   // append text to the focused Entry; false if no entry / service mode
+	Read(query string) (string, bool)                        // current value of a leaf matched by label; ("", false) on miss / service
+	Set(query, value string) bool                            // mutate Entry/Select/Check matched by label; false on miss / service
+	SurfaceTest(args string) string                          // drive the window child's native render surface (ctl surface-test on|off|card|stats|reset); status line
+	WindowErr() string                                       // "" = a window is up for UI commands; else the reply (uiCommand gate)
+	ScreenshotTo(path string) string                         // capture the window to a PNG at path; "ok" | "failed: <why>"
+	ScreenshotAll(dir string) string                         // sweep EVERY tab (+scroll positions) to PNGs + report.txt in dir; status line
+	ScreenshotRegion(path string, x, y, w, h float32) string // capture a sub-rect; "ok" | "failed: <why>"
+	ScreenshotVR(path string) bool                           // capture the SteamVR VR-View mirror window to a PNG; false if opt-in off / not found / non-windows
+	GioSnapshot(windowID string) string                      // Gio surfaces: labeled-control tree of one window; "" lists open windows
+	GioTap(windowID, controlID string) string                // Gio surfaces: queue a control activation; status line
+	ListPeers() string                                       // connected paired peers (nodeID/nick/status), one per line
+	Peers() string                                           // discovered + remembered + connected peers (nodeID/name/addr/state[/SAS/initiator])
+	Pair(target string) string                               // initiate pairing with a discovered nodeID|name or a direct host:port; prints the SAS (bounded wait)
+	PairConfirm(nodeID string, accept bool) string           // local human's SAS verdict (same path as the UI confirm); never auto-accepts
+	Unpair(nodeID string) string                             // forget a remembered peer + close any live link
+	MediaSources() string                                    // local advertised sources + remote source adverts per peer
+	Routes() string                                          // active routes both directions: transport/codec/geometry/fps/bitrate + UDP stats + per-stage interval histograms
+	MediaPerf() string                                       // media-plane Go GC/scheduler pause distributions (STEP-0 hang evidence)
+	RouteStart(peer, source string) string                   // receiving side: request peer's source (same path as the UI)
+	RouteStop(peer, source string) string                    // receiving side: stop a route by source name, or "all"
+	RouteCap(peer, arg string) string                        // receiving side: show/set a received source's per-source caps
+	RouteResume(peer, source string) string                  // receiving side: resume a paused remembered receive
+	RouteForget(peer, source string) string                  // receiving side: forget a remembered receive (route + destination + entry)
+	RemoteScreenshot(nodeID, path string, vr bool) string    // screenshot a paired peer's app window (vr=VR-View) to a local PNG; status line
+	VRInputDiag() string                                     // this instance's SteamVR Input action/binding diagnostic
+	RemoteVRInputDiag(nodeID string) string                  // a paired peer's VR input/binding diagnostic (nodeID "" = first connected)
+	Perf() string                                            // this instance's perf-diagnosis report (perfmon rings + system + probes; samples ~1s)
+	EncoderScan() string                                     // encoder-contention scan + affinity plan preview (ctl encoder-scan; read-only)
+	PipewireNodes() string                                   // discovered PipeWire video nodes + which are capturable (ctl pw-nodes; Linux sender)
 	// FrameShot samples a local video-share sender's CONTENT and writes the last frame (ctl
 	// frame-shot). The origin-side "is this picture actually moving" oracle; read-only.
 	FrameShot(path, sender string, n int, crop [4]int) string
@@ -225,6 +226,23 @@ func cutFirstField(s string) (first, rest string) {
 	return s, ""
 }
 
+// uiErrPrefix starts a UI command's reply when no window is up (ctl exits 1 on it).
+const uiErrPrefix = "error: "
+
+// uiCommands drive the window: gated on Control.WindowErr so a detached service / closed Linux window
+// answers why instead of a misleading "no match".
+var uiCommands = []string{"SNAPSHOT", "CLICK ", "ACT ", "TAP ", "TAP2 ", "DRAG ", "TYPE ", "READ ", "SET ",
+	"SCREENSHOT ", "SCREENSHOT-ALL ", "SCREENSHOT-REGION ", "SCROLL ", "RESIZE ", "TAB "}
+
+func uiCommand(cmd string) bool {
+	for _, p := range uiCommands {
+		if cmd == strings.TrimSpace(p) || strings.HasPrefix(cmd, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func handleConn(conn net.Conn, ctrl Control) {
 	defer func() { _ = conn.Close() }()
 	r := bufio.NewReader(conn)
@@ -234,6 +252,12 @@ func handleConn(conn net.Conn, ctrl Control) {
 		return
 	}
 	cmd := strings.TrimSpace(line)
+	if uiCommand(cmd) {
+		if e := ctrl.WindowErr(); e != "" {
+			fmt.Fprintln(conn, uiErrPrefix+e)
+			return
+		}
+	}
 
 	switch {
 	case cmd == showMsg:
@@ -332,10 +356,10 @@ func handleConn(conn net.Conn, ctrl Control) {
 	case strings.HasPrefix(cmd, "SCREENSHOT-REGION "):
 		var x, y, w, h float32
 		var p string
-		if _, err := fmt.Sscanf(strings.TrimSpace(cmd[len("SCREENSHOT-REGION "):]), "%s %f %f %f %f", &p, &x, &y, &w, &h); err == nil && ctrl.ScreenshotRegion(p, x, y, w, h) {
-			fmt.Fprintln(conn, "ok")
+		if _, err := fmt.Sscanf(strings.TrimSpace(cmd[len("SCREENSHOT-REGION "):]), "%s %f %f %f %f", &p, &x, &y, &w, &h); err != nil {
+			fmt.Fprintln(conn, "usage: SCREENSHOT-REGION <path> <x> <y> <w> <h>")
 		} else {
-			fmt.Fprintln(conn, "failed (no UI?)")
+			fmt.Fprintln(conn, ctrl.ScreenshotRegion(p, x, y, w, h))
 		}
 	case strings.HasPrefix(cmd, "SCREENSHOT-VR "):
 		if ctrl.ScreenshotVR(strings.TrimSpace(cmd[len("SCREENSHOT-VR "):])) {
@@ -354,11 +378,7 @@ func handleConn(conn net.Conn, ctrl Control) {
 			fmt.Fprintln(conn, ctrl.GioTap(f[0], strings.Join(f[1:], " ")))
 		}
 	case strings.HasPrefix(cmd, "SCREENSHOT "):
-		if ctrl.Screenshot(strings.TrimSpace(cmd[len("SCREENSHOT "):])) {
-			fmt.Fprintln(conn, "ok")
-		} else {
-			fmt.Fprintln(conn, "failed (no UI?)")
-		}
+		fmt.Fprintln(conn, ctrl.ScreenshotTo(strings.TrimSpace(cmd[len("SCREENSHOT "):])))
 	case strings.HasPrefix(cmd, "SCROLL "):
 		var y float32
 		if _, err := fmt.Sscanf(strings.TrimSpace(cmd[len("SCROLL "):]), "%f", &y); err == nil && ctrl.Scroll(y) {
