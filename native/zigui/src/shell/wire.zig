@@ -1,10 +1,11 @@
 //! PSH1 child-side wire: featurehost's newline-JSON frames over stdio (ZIG_UI_GUIDE.md
 //! "Phase B - B5 procShell protocol" §1). ONE mutex-serialized writer on the raw stdout
-//! handle (Win32 WriteFile; no std.Io so any thread - wndproc, act worker, capture - can
-//! emit), one full frame per write, unbuffered = flushed. stderr = diagnostics the daemon
-//! scans into its log.
+//! handle (Win32 WriteFile / POSIX write(2); no std.Io so any thread - wndproc, GLib main loop,
+//! act worker, capture - can emit), one full frame per write, unbuffered = flushed. stderr =
+//! diagnostics the daemon scans into its log.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const sync = @import("sync.zig");
 
 extern "kernel32" fn GetStdHandle(nStdHandle: u32) callconv(.winapi) ?*anyopaque;
@@ -24,6 +25,20 @@ var mu: sync.Lock = .{};
 /// Empty stringifies as {} (a tuple literal would emit []).
 pub const Empty = struct {};
 
+/// fdWrite: POSIX full write of bytes to fd (1 = stdout, 2 = stderr); EINTR retried.
+fn fdWrite(fd: c_int, bytes: []const u8) void {
+    var off: usize = 0;
+    while (off < bytes.len) {
+        const n = std.c.write(fd, bytes.ptr + off, @min(bytes.len - off, 1 << 20));
+        if (n < 0) {
+            if (std.c.errno(n) == .INTR) continue;
+            return;
+        }
+        if (n == 0) return;
+        off += @intCast(n);
+    }
+}
+
 fn writeAll(h: ?*anyopaque, bytes: []const u8) void {
     if (h == null) return;
     var off: usize = 0;
@@ -39,6 +54,11 @@ fn writeAll(h: ?*anyopaque, bytes: []const u8) void {
 pub fn writeLine(bytes: []const u8) void {
     mu.lock();
     defer mu.unlock();
+    if (builtin.os.tag != .windows) {
+        fdWrite(1, bytes);
+        fdWrite(1, "\n");
+        return;
+    }
     const h = GetStdHandle(std_output_handle);
     writeAll(h, bytes);
     writeAll(h, "\n");
@@ -48,6 +68,11 @@ pub fn writeLine(bytes: []const u8) void {
 pub fn errLine(bytes: []const u8) void {
     mu.lock();
     defer mu.unlock();
+    if (builtin.os.tag != .windows) {
+        fdWrite(2, bytes);
+        fdWrite(2, "\n");
+        return;
+    }
     const h = GetStdHandle(std_error_handle);
     writeAll(h, bytes);
     writeAll(h, "\n");

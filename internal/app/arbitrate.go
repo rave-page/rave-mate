@@ -50,6 +50,7 @@ const (
 	arbTakeover                    // QUIT the headless holder, wait for the slot, run
 	arbStandby                     // service launch: wait for the slot, then run (never exit/loop)
 	arbRefuse                      // unknown holder: forward SHOW, exit non-zero
+	arbAttach                      // headless holder opens ITS window on this session (Linux); exit 0
 )
 
 // takeoverByDefault: a bare launch displaces a headless service only on Windows, where the SCM
@@ -75,8 +76,9 @@ func classifyHolder(status string, err error) holderKind {
 // decide is the arbitration table. Invariants: a windowed holder is never displaced; a service
 // holder is displaced only by an explicit takeover (or the Windows default); a service launch
 // never exits while the slot is held - it waits, so a supervisor never crash-loops and the
-// service resumes the moment the holder exits.
-func decide(h holderKind, l launchKind, takeoverDefault bool) arbitration {
+// service resumes the moment the holder exits. canAttach = the service holder reported it can open
+// a window itself (STATUS ui token, Linux only): then a bare launch attaches instead of hinting.
+func decide(h holderKind, l launchKind, takeoverDefault, canAttach bool) arbitration {
 	if h == holderNone {
 		return arbRun
 	}
@@ -87,6 +89,9 @@ func decide(h holderKind, l launchKind, takeoverDefault bool) arbitration {
 	case holderService:
 		if l == launchTakeover || takeoverDefault {
 			return arbTakeover
+		}
+		if canAttach {
+			return arbAttach
 		}
 		return arbHint
 	case holderWindowed:
@@ -99,7 +104,11 @@ func decide(h holderKind, l launchKind, takeoverDefault bool) arbitration {
 // (nil, false, nil) for a clean exit 0, or an error for exit 1.
 func arbitrate(parent context.Context, l launchKind) (*instance, bool, error) {
 	st, serr := Send("STATUS")
-	switch decide(classifyHolder(st, serr), l, takeoverByDefault) {
+	canAttach, why := false, ""
+	if attachSupported {
+		canAttach, why = parseUIToken(st)
+	}
+	switch decide(classifyHolder(st, serr), l, takeoverByDefault, canAttach) {
 	case arbRun:
 		if inst, ok := acquireWithRetry(2 * time.Second); ok {
 			return inst, true, nil
@@ -115,20 +124,38 @@ func arbitrate(parent context.Context, l launchKind) (*instance, bool, error) {
 		_ = forward(showMsg)
 		fmt.Fprintln(os.Stderr, "rave-mate: already running - showing its window.")
 		return nil, false, nil
+	case arbAttach:
+		reply, err := requestAttach(os.Getenv)
+		if err == nil && reply == "ok" {
+			fmt.Fprintln(os.Stderr, "rave-mate: opened the running service's window.")
+			return nil, false, nil
+		}
+		why = reply
+		if err != nil {
+			why = err.Error()
+		}
+		fallthrough
 	case arbHint:
-		fmt.Fprint(os.Stderr, serviceHint(service.StopHint()))
-		_ = sysnotify.Send("rave-mate runs as a background service",
-			"Left running (no window). Control: rave-mate ctl status. Window instead: rave-mate --takeover")
+		fmt.Fprint(os.Stderr, serviceHint(service.StopHint(), why))
+		body := "Left running (no window). Control: rave-mate ctl status. Window instead: rave-mate --takeover"
+		if why != "" {
+			body = "No window: " + why + ". " + body
+		}
+		_ = sysnotify.Send("rave-mate runs as a background service", body)
 		return nil, false, nil
 	}
 	_ = forward(showMsg)
 	return nil, false, fmt.Errorf("another rave-mate instance is already running")
 }
 
-// serviceHint is the stderr message for a bare launch that left a headless service running.
-func serviceHint(stop string) string {
+// serviceHint is the stderr message for a bare launch that left a headless service running; why =
+// the reason it could not open its own window ("" = none given).
+func serviceHint(stop, why string) string {
 	var b strings.Builder
 	b.WriteString("rave-mate: a headless rave-mate service is already running - left running (no window).\n")
+	if why != "" {
+		b.WriteString("  no window: " + why + "\n")
+	}
 	b.WriteString("  status:   rave-mate ctl status\n")
 	b.WriteString("  logs:     rave-mate ctl logs -n 200\n")
 	b.WriteString("  control:  rave-mate ctl <cmd>   (peers, routes, media-sources, ...)\n")

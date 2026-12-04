@@ -28,7 +28,9 @@ deleted by any phase here.
 performant, most direct path per platform for demanding realtime 2D/3D — the requirement is that
 the SYSTEM works cross-platform, not that one library does. So: one `Surface` seam in Go, one
 per-platform presenter behind it (win = D3D11 + DComp; mac = WKWebView + CAMetalLayer sublayer;
-linux = WebKitGTK + GL/Wayland subsurface — both [UNVERIFIED], designed for, not built yet). SDL3
+linux = WebKitGTK + GL/Wayland subsurface — both [UNVERIFIED], designed for, not built yet;
+2026-12-04: the Linux WINDOW host exists - `linshell.zig`, GTK 4 + WebKitGTK 6.0, no surfaces yet,
+see LINUX_SHELL_ATTACH_2026-12-04.md). SDL3
 stays in scope where it is genuinely the best tool (input/HID, device enumeration, and SDL_GPU as
 the *renderer* feeding our own presenter) rather than as the window/present layer.
 

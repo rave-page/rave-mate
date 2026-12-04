@@ -28,7 +28,7 @@ has_tag() { printf '%s' " ${RM_TAGS} " | grep -q " $1 "; }
 # the committed go.sum. The zig* tags link native/*/zig-out libs via ${SRCDIR}-relative cgo
 # paths, so those builds run from a writable copy of the tree instead (/src stays untouched).
 SRC=/src
-if has_tag zigdsp || has_tag zigui || has_tag zigvr; then
+if has_tag zigdsp || has_tag zigui || has_tag zigvr || has_tag shellembed; then
     echo "== zig tags: building from a writable copy =="
     mkdir -p /tmp/src
     tar -C /src --exclude=./dist --exclude=./.git --exclude='./native/*/zig-out' --exclude='./native/*/.zig-cache' -cf - . | tar -C /tmp/src -xf -

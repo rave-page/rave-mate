@@ -156,7 +156,10 @@ type UI struct {
 
 // New builds the webview UI over the shared Services (identical struct the Fyne UI consumes). The
 // window is not created until Run (it must own a locked OS thread).
-func New(svc ui.Services) *UI {
+func New(svc ui.Services) *UI { return newUI(svc, "") }
+
+// newUI builds the UI; attachExe != "" = a detachable window child for a headless service (attach.go).
+func newUI(svc ui.Services, attachExe string) *UI {
 	u := &UI{svc: svc, log: svc.Log, active: "live", started: time.Now(), stop: make(chan struct{}),
 		logBus: "app", logLevel: "all", logAutoscroll: true, evalKick: make(chan struct{}, 1),
 		actQ: make(chan actMsg, maxActQueue)}
@@ -167,9 +170,16 @@ func New(svc ui.Services) *UI {
 			webviewShellHosting = "visual"
 		}
 	}
-	shellLog = svc.Log                                 // procShell + its featurehost Host log here (set before construction)
-	zigShellExe = resolveZigShellExe(svc.Cfg, svc.Log) // B6: "" = Go child (set before newShell)
-	if sh, ok := newShell("rave-mate", 1280, 820, u.onAction, u.onReady); ok {
+	shellLog = svc.Log // procShell + its featurehost Host log here (set before construction)
+	var sh shell
+	var ok bool
+	if attachExe != "" {
+		sh, ok = newProcShellWith("rave-mate", 1280, 820, u.onAction, u.onReady, attachExe)
+	} else {
+		zigShellExe = resolveZigShellExe(svc.Cfg, svc.Log) // B6: "" = Go child (set before newShell)
+		sh, ok = newShell("rave-mate", 1280, 820, u.onAction, u.onReady)
+	}
+	if ok {
 		u.shell = sh
 		if ps, isProc := sh.(*procShell); isProc {
 			ps.bgLaunch = svc.BackgroundLaunch

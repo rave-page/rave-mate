@@ -20,6 +20,7 @@ import (
 	"rave.page/mate/internal/featurehost"
 	"rave.page/mate/internal/governor"
 	"rave.page/mate/internal/logbus"
+	"rave.page/mate/internal/sessionenv"
 	"rave.page/mate/internal/sysexec"
 )
 
@@ -47,6 +48,9 @@ const (
 	procBeatTimeout  = 20 * time.Second
 	// procBeatID is the reserved __rave_evalResult id the child's beat rides on (no extra binding).
 	procBeatID = "__beat"
+	// procAttachMaxAttempts caps a detachable child's restarts without a stable run: a session whose
+	// display went away (logout) must not respawn forever into a dead compositor.
+	procAttachMaxAttempts = 3
 	// procShotTimeout bounds one child-side capture (PrintWindow + PNG encode of a ~1280x820 window).
 	// Measured well under 100 ms; the budget is generous so a busy compositor cannot fail a ctl
 	// screenshot outright. ScreenshotAll's 300 ms per-tab settle is separate and unchanged.
@@ -103,10 +107,38 @@ type procShell struct {
 	doneOnce sync.Once
 	done     chan struct{} // closed when run() may return (window gone / terminate finished)
 	stopW    chan struct{} // closes the writer + watchdog
+
+	// Detachable mode (Linux attach, attach.go): the user closing the window stops the child
+	// (procEvClosed) instead of hiding it; run() keeps blocking and attach() spawns a fresh child
+	// with the next caller's session env. All guarded by mu.
+	detachable bool
+	childEnv   sessionenv.Vars // overlaid on the child's env at every spawn (never the daemon's)
+	attachSt   attachState
+	everRun    bool            // run() was started (first attach starts it, later ones restart the host)
+	readyCh    chan struct{}   // closed by the ready that completes the current attach
+	pendingAct bool            // that ready must also show+activate (attach = user-initiated)
+	stopping   chan struct{}   // closed when the last detach's host.Stop returned; nil = none
+	runCtx     context.Context // run()'s context: restarts of a detached child live under it
+	quitting   bool            // terminate() ran: the next gone ends run()
 }
+
+// attachState is a detachable shell's window lifecycle.
+type attachState int
+
+const (
+	attachIdle     attachState = iota // no child (never attached, or closed by the user)
+	attachStarting                    // child spawned for an attach, not ready yet
+	attachLive                        // window up
+)
 
 // newProcShell builds the shell + its feature host (nothing spawns until run).
 func newProcShell(title string, w, h int, onAction func(string), onReady func()) (shell, bool) {
+	return newProcShellWith(title, w, h, onAction, onReady, "")
+}
+
+// newProcShellWith builds the shell; attachExe != "" = a DETACHABLE shell whose child is that exe
+// (Linux attach), spawned with the attaching session's env and never auto-started.
+func newProcShellWith(title string, w, h int, onAction func(string), onReady func(), attachExe string) (shell, bool) {
 	log := shellLog
 	if log == nil {
 		log = logbus.New(64) // never nil: featurehost logs unconditionally
@@ -116,8 +148,9 @@ func newProcShell(title string, w, h int, onAction func(string), onReady func())
 		ord:  make(chan procFrame, procOrdQueueCap),
 		dir:  make(chan procFrame, procDirQueueCap),
 		done: make(chan struct{}), stopW: make(chan struct{}),
+		detachable: attachExe != "",
 	}
-	h2, err := featurehost.New(featurehost.Options{
+	opt := featurehost.Options{
 		Name:             procFeatureName,
 		Log:              log,
 		Init:             s.initParams,
@@ -126,7 +159,12 @@ func newProcShell(title string, w, h int, onAction func(string), onReady func())
 		OnDown:           s.onChildDown,
 		HeartbeatTimeout: procBeatTimeout,
 		Command:          procCommand(),
-	})
+	}
+	if s.detachable {
+		opt.Command = s.attachCommand(attachExe)
+		opt.MaxAttempts = procAttachMaxAttempts
+	}
+	h2, err := featurehost.New(opt)
 	if err != nil {
 		return nil, false
 	}
@@ -157,12 +195,37 @@ func (s *procShell) initParams() any {
 		MediaOrigin: origin, MediaSession: sess,
 		Streaming: governor.Snapshot().Streaming,
 		Virtual:   procVirtualChild,
+
+		CloseDetaches: s.detachable,
 	}
 }
 
 // procVirtualChild makes the spawned child run the loopback page model instead of WebView2 (tests
 // only; see shell_proc_loopback.go).
 var procVirtualChild bool
+
+// attachCommand spawns exe (or the test override) with the CURRENT attach's session env overlaid on
+// the daemon's own env - the allow-listed display vars of the caller replace any of the daemon's.
+func (s *procShell) attachCommand(exe string) func() *exec.Cmd {
+	return func() *exec.Cmd {
+		var cmd *exec.Cmd
+		if procChildCmd != nil {
+			cmd = procChildCmd()
+		} else {
+			cmd = exec.Command(exe, "feature", procFeatureName)
+			sysexec.Hide(cmd) // Linux: own process group + Pdeathsig (dies with the daemon)
+		}
+		base := cmd.Env
+		if base == nil {
+			base = os.Environ()
+		}
+		s.mu.Lock()
+		v := s.childEnv
+		s.mu.Unlock()
+		cmd.Env = sessionenv.Overlay(base, v)
+		return cmd
+	}
+}
 
 // procChildCmd overrides how the window child is spawned. Nil in production (`<exe> feature
 // webview`); the B5 tests re-exec the test binary with an env marker instead of shipping an exe.
@@ -194,6 +257,7 @@ func (s *procShell) events() map[string]func(json.RawMessage) {
 		procEvWin:     s.evWin,
 		procEvGone:    s.evGone,
 		procEvShotRes: s.evShotRes,
+		procEvClosed:  s.evClosed,
 	}
 }
 
@@ -243,12 +307,41 @@ func (s *procShell) evWin(data json.RawMessage) {
 	governor.SetSizeMove(m.SizeMove)
 }
 
-func (s *procShell) evGone(json.RawMessage) { s.finish() }
+// evGone: window loop over. Ends run() - except on a detachable shell that is not quitting, where it
+// is the child winding down after our own stop (detach) or its window vanishing: the service stays.
+func (s *procShell) evGone(json.RawMessage) {
+	if s.detachable {
+		s.mu.Lock()
+		quitting := s.quitting
+		s.mu.Unlock()
+		if !quitting {
+			s.detach()
+			return
+		}
+	}
+	s.finish()
+}
+
+// evClosed: the user closed a detachable window - stop its child, keep the daemon (and run()).
+func (s *procShell) evClosed(json.RawMessage) {
+	if s.detachable {
+		s.log.Info("webui", "window closed - window child stopped, service keeps running", nil)
+		s.detach()
+	}
+}
 
 // onChildReady runs after every successful init handshake. First one = the window exists (fire the
 // UI's onReady); every later one = a RESTART, so the page is rebuilt from state.
 func (s *procShell) onChildReady() {
 	s.pushStream(governor.Snapshot().Streaming, true)
+	activate := false
+	s.mu.Lock()
+	if s.detachable && s.attachSt == attachStarting {
+		s.attachSt = attachLive
+		close(s.readyCh)
+		activate, s.pendingAct = s.pendingAct, false
+	}
+	s.mu.Unlock()
 	if s.gens.Add(1) == 1 {
 		s.mu.Lock()
 		hidden, bg := s.hidden, s.bgLaunch
@@ -261,9 +354,14 @@ func (s *procShell) onChildReady() {
 		}
 		return
 	}
-	s.log.Warn("webui", "webview child restarted - rebuilding the page from state", map[string]any{
-		"generation": s.gens.Load(),
-	})
+	if activate { // re-attach after a close: user-initiated, come up in front
+		s.log.Info("webui", "window reopened - rebuilding the page from state", map[string]any{"generation": s.gens.Load()})
+		s.sendDirect(procEvShow, procShow{Activate: true})
+	} else {
+		s.log.Warn("webui", "webview child restarted - rebuilding the page from state", map[string]any{
+			"generation": s.gens.Load(),
+		})
+	}
 	if s.onReattach != nil {
 		go s.onReattach()
 	}
@@ -281,6 +379,9 @@ func (s *procShell) run(initialHTML string, startHidden bool) {
 	s.lastHTML, s.hidden = initialHTML, startHidden
 	s.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	s.runCtx = ctx
+	s.mu.Unlock()
 	go s.writer()
 	go s.wedgeWatch()
 	governor.OnChange(s.onGovernor)
@@ -378,6 +479,16 @@ func (s *procShell) evShotRes(data json.RawMessage) {
 // "Webview wedged" now means "child killed", never "daemon hangs" - run() returns either way, so
 // the daemon's normal shutdown (module stop, bbolt close, stream end) always executes.
 func (s *procShell) terminate() {
+	if s.detachable {
+		s.mu.Lock()
+		idle := s.attachSt == attachIdle
+		s.quitting = true
+		s.mu.Unlock()
+		if idle { // no child to close: unblock run() now (its host.Stop is a no-op)
+			s.finish()
+			return
+		}
+	}
 	// The child's own hard-exit grace is deliberately SHORTER than the daemon's wait, so the inner
 	// backstop gets its chance before the outer one (kill) runs - backstops nest, they don't race.
 	s.sendDirect(procEvQuit, procQuit{GraceMS: int(procQuitGrace * 2 / 3 / time.Millisecond)})
@@ -510,4 +621,75 @@ func (s *procShell) pushStream(on bool, force bool) {
 	}
 	s.streamV.Store(on)
 	s.sendDirect(procEvStream, procStream{On: on})
+}
+
+// -- detachable (Linux attach) --
+
+// attach opens - or raises - a detachable shell's window for session env v. first = run() has never
+// started and the CALLER must start it (UI.Run); later attaches restart the child host here. The
+// returned channel closes when the window is up. A live window is only raised (its child stays on
+// the session it was opened for).
+func (s *procShell) attach(v sessionenv.Vars) (ready <-chan struct{}, first bool) {
+	s.mu.Lock()
+	switch s.attachSt {
+	case attachLive:
+		s.mu.Unlock()
+		s.show(true)
+		done := make(chan struct{})
+		close(done)
+		return done, false
+	case attachStarting:
+		r := s.readyCh
+		s.mu.Unlock()
+		return r, false
+	}
+	s.childEnv = v
+	s.hidden, s.bgLaunch, s.pendingAct = false, false, true
+	s.readyCh = make(chan struct{})
+	ready = s.readyCh
+	first = !s.everRun
+	s.everRun = true
+	s.attachSt = attachStarting
+	stopping, ctx := s.stopping, s.runCtx
+	s.mu.Unlock()
+	if !first {
+		go func() {
+			if stopping != nil {
+				<-stopping // never start over a session still being reaped
+			}
+			if err := s.host.Start(ctx); err != nil {
+				s.log.Error("webui", "window child could not start", map[string]any{"error": err.Error()})
+			}
+		}()
+	}
+	return ready, first
+}
+
+// detach stops a detachable shell's child (user closed the window, or an attach timed out). The
+// daemon, the UI state and run() stay; the governor sees "not looked at" until the next window.
+func (s *procShell) detach() {
+	s.mu.Lock()
+	if s.attachSt == attachIdle {
+		s.mu.Unlock()
+		return
+	}
+	s.attachSt = attachIdle
+	stopped := make(chan struct{})
+	s.stopping = stopped
+	s.mu.Unlock()
+	s.hwndV.Store(0)
+	governor.SetFocused(false)
+	governor.SetMinimized(true)
+	// Off the caller: detach runs on the Host's reader goroutine (evClosed), and Stop waits for it.
+	go func() {
+		s.host.Stop()
+		close(stopped)
+	}()
+}
+
+// windowLive reports a detachable shell's window is up.
+func (s *procShell) windowLive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.attachSt == attachLive
 }

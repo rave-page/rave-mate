@@ -61,4 +61,25 @@ pub fn build(b: *std.Build) void {
         const run_shell_tests = b.addRunArtifact(shell_tests);
         test_step.dependOn(&run_shell_tests.step);
     }
+
+    // rave-shell (Linux): same PSH1 child, GTK 4 + WebKitGTK 6.0 host (linshell.zig). Links ONLY
+    // libc: every GTK/WebKit symbol is dlopen'ed, so the exe builds anywhere (no -dev packages) and
+    // runs its --probe on a box without WebKitGTK. Embedded into the Linux rave-mate (shellembed).
+    if (target.result.os.tag == .linux) {
+        const shell_mod = b.createModule(.{
+            .root_source_file = b.path("src/shell/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        const shell_exe = b.addExecutable(.{
+            .name = "rave-shell",
+            .root_module = shell_mod,
+        });
+        b.installArtifact(shell_exe);
+
+        const shell_tests = b.addTest(.{ .root_module = shell_mod });
+        const run_shell_tests = b.addRunArtifact(shell_tests);
+        test_step.dependOn(&run_shell_tests.step);
+    }
 }
