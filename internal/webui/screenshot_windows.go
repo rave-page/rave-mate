@@ -45,14 +45,16 @@ type bitmapInfo struct {
 	Colors [1]uint32
 }
 
-// showWindow raises + foregrounds the window (ctl show / tray restore).
-func showWindow(h uintptr) {
+// showWindow reveals h; activate (user-initiated only) also foregrounds it (focuspolicy.go).
+func showWindow(h uintptr, activate bool) {
 	if h == 0 {
 		return
 	}
-	const swShow = 5
-	_, _, _ = procShowWindow.Call(h, swShow)
-	_, _, _ = procSetForegroundWindow.Call(h)
+	sw, fg := showMode(activate)
+	_, _, _ = procShowWindow.Call(h, uintptr(sw))
+	if fg {
+		_, _, _ = procSetForegroundWindow.Call(h)
+	}
 }
 
 // revealWindow makes h visible WITHOUT stealing focus.
@@ -67,7 +69,6 @@ func revealWindow(h uintptr) {
 	if h == 0 {
 		return
 	}
-	const swShowNoActivate = 4
 	_, _, _ = procShowWindow.Call(h, swShowNoActivate)
 }
 

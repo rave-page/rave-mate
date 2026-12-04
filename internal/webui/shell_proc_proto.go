@@ -31,7 +31,7 @@ const (
 	procEvXEval  = "xeval"      // direct: run a ctl round-trip script (procXEval)
 	procEvAct    = "act"        // direct: replay a Go-originated act payload on the child's act worker
 	procEvResize = "resize"     // direct: resize the window viewport (procResize)
-	procEvShow   = "show"       // direct: raise + foreground the window
+	procEvShow   = "show"       // direct: reveal the window (procShow); foreground only if Activate
 	procEvQuit   = "quit"       // direct: close the window, then exit (procQuit)
 	procEvStream = "streaming"  // direct: governor streaming signal (procStream)
 	procEvShot   = "screenshot" // direct: capture the window to a path (procShot) → procEvShotRes
@@ -50,6 +50,12 @@ const (
 	procEvGone    = "gone"    // message loop returned / window destroyed
 	procEvShotRes = "shotres" // screenshot finished (procShotRes) - the PNG is on disk, not on the wire
 )
+
+// procShow reveals the window. Activate = user-initiated: also take foreground. Absent = false, so an
+// older/unknown sender can never steal focus.
+type procShow struct {
+	Activate bool `json:"activate,omitempty"`
+}
 
 // procInit is the featurehost init payload. Everything the child needs arrives here: it reads NO
 // config, opens NO database, holds NO identity - it is a pure view + input transport.

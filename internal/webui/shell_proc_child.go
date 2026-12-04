@@ -197,7 +197,9 @@ func (f *webviewFeature) HandleEvent(event string, data json.RawMessage) {
 			w.resize(m.W, m.H)
 		}
 	case procEvShow:
-		w.show()
+		var m procShow
+		_ = json.Unmarshal(data, &m) // malformed = zero value = no activate (safe default)
+		w.show(m.Activate)
 	case procEvStream:
 		var m procStream
 		if json.Unmarshal(data, &m) == nil {

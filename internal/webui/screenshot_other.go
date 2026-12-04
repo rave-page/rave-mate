@@ -5,8 +5,8 @@ package webui
 import "fmt"
 
 // OS window capture is Windows-only for now (macOS/Linux webview capture is a follow-up).
-func showWindow(uintptr)   {}
-func revealWindow(uintptr) {}
+func showWindow(uintptr, bool) {}
+func revealWindow(uintptr)     {}
 
 func (u *UI) captureRegionLocal(path string, x, y, w, h int) error {
 	return captureHWND(0, path, x, y, w, h)

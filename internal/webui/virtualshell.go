@@ -79,7 +79,7 @@ func (s *virtualShell) run(initialHTML string, _ bool) { s.emitHTML(initialHTML)
 func (s *virtualShell) setHTML(html string)            { s.emitHTML(html) }
 func (s *virtualShell) eval(js string)                 { s.emitEval(js) }
 func (s *virtualShell) resize(int, int)                {}
-func (s *virtualShell) show()                          {}
+func (s *virtualShell) show(bool)                      {}
 func (s *virtualShell) terminate()                     { s.closeOnce.Do(func() { close(s.done) }) }
 func (s *virtualShell) hwnd() uintptr                  { return 0 }
 

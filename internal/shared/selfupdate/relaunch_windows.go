@@ -20,7 +20,7 @@ func relaunch(extraEnv []string) error {
 	if err != nil {
 		return err
 	}
-	c := exec.Command(exe)
+	c := exec.Command(exe) // spawn:visible - own windowsgui exe + DETACHED_PROCESS: no console; window policy = startActivate
 	c.Env = append(os.Environ(), AwaitRestartEnv+"=1")
 	c.Env = append(c.Env, extraEnv...)
 	// DETACHED_PROCESS (0x8) | CREATE_NEW_PROCESS_GROUP (0x200): outlive the parent's console +
