@@ -59,6 +59,18 @@ case "$target" in
       echo "WARNING: native/zigui/zig-out/bin/rave-shell.exe absent - builds will fall back to the in-process Go window" >&2
     fi
     ;;
+  *linux*)
+    # Linux rave-shell (GTK 4 + WebKitGTK 6.0, dlopen'ed - links only libc): the window a headless
+    # --service opens for a desktop launch (Linux attach). Embedded (tag shellembed) because the
+    # Linux self-updater replaces ONE binary.
+    if [ -f ../bin/rave-shell ]; then
+      mkdir -p "$ROOT/internal/webui/embedded"
+      cp -f ../bin/rave-shell "$ROOT/internal/webui/embedded/rave-shell"
+      echo "rave-shell (linux) embed-staged"
+    else
+      echo "WARNING: native/zigui/zig-out/bin/rave-shell absent - shellembed builds will fail; attach unavailable" >&2
+    fi
+    ;;
 esac
 echo "raveui + rave-shell built ($ver, ${target:-native})"
 

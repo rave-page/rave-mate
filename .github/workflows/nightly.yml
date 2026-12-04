@@ -213,7 +213,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build rave-mate-linux (pinned box; tags pipewire zigdsp zigui zigvr; updater-armed)
+      - name: Build rave-mate-linux (pinned box; tags pipewire zigdsp zigui zigvr shellembed; updater-armed)
         env:
           UPDATE_SIGNING_KEY_PEM: ${{ secrets.UPDATE_SIGNING_KEY_PEM }}
         run: |
@@ -228,7 +228,7 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist/linux:/out" \
             -e RM_SHA="${GITHUB_SHA::7}" -e RM_BUILD="${GITHUB_RUN_NUMBER}" \
             -e RM_VERSION="nightly-${GITHUB_SHA::7}" -e RM_CHANNEL=nightly -e RM_FEEDURL="${FEED}" \
-            -e RM_EXTRA_LDFLAGS="${EXTRA_LDFLAGS}" -e RM_TAGS="pipewire zigdsp zigui zigvr" \
+            -e RM_EXTRA_LDFLAGS="${EXTRA_LDFLAGS}" -e RM_TAGS="pipewire zigdsp zigui zigvr shellembed" \
             rave-mate-linux-build
           cp dist/linux/rave-mate dist/rave-mate-linux
       - uses: actions/upload-artifact@v4
