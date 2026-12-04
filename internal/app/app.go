@@ -136,6 +136,22 @@ func Run(serviceMode bool) error { return run(context.Background(), serviceMode)
 // signals - used by the Windows Service handler, which stops via the SCM, not SIGTERM.
 func RunCtx(ctx context.Context, serviceMode bool) error { return run(ctx, serviceMode) }
 
+// takeoverRequested: --takeover - a windowed launch may displace a running headless service.
+var takeoverRequested bool
+
+// SetTakeover arms --takeover for the next Run (call before Run).
+func SetTakeover(on bool) { takeoverRequested = on }
+
+func launchOf(serviceMode bool) launchKind {
+	switch {
+	case serviceMode:
+		return launchService
+	case takeoverRequested:
+		return launchTakeover
+	}
+	return launchWindowed
+}
+
 // setMemoryLimitGuard sets a soft Go memory limit (GOMEMLIMIT) so the runtime collects aggressively as
 // the heap grows instead of ballooning - a raw-video frame runaway in the in-process media plane once
 // OOM'd a machine (killed Parsec). Heavy one-shot work (ffmpeg/import) runs in worker SUBPROCESSES with
@@ -167,19 +183,11 @@ func run(parent context.Context, serviceMode bool) error {
 			}
 			return nil
 		}
-		// Headless SERVICE holds the slot: it has no tray icon and Show is a no-op, so a
-		// desktop launch looked dead (users Task-Manager-killed it). Take over instead:
-		// ask the service instance to quit, wait out the lock, run windowed. A WINDOWED
-		// holder is never stolen from - it shows itself below.
-		if !serviceMode {
-			if st, err := Send("STATUS"); err == nil && strings.HasPrefix(st, "rave-mate service") {
-				_, _ = Send("QUIT")
-				inst, primary = acquireWithRetry(20 * time.Second)
-			}
-		}
-		if !primary {
-			_ = forward(showMsg)
-			return fmt.Errorf("another rave-mate instance is already running")
+		// Slot held: show / keep the headless service / explicit takeover / service standby
+		// (decide in arbitrate.go).
+		var err error
+		if inst, primary, err = arbitrate(parent, launchOf(serviceMode)); !primary {
+			return err
 		}
 	}
 	defer inst.close()

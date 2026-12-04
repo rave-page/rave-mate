@@ -2,6 +2,7 @@
 //
 //	rave-mate                     windowed (tray + window)
 //	rave-mate --service|--headless   headless daemon (no window; logs to stderr)
+//	rave-mate --takeover          windowed, displacing a running headless service
 //	rave-mate worker <type>       a job worker subprocess (spawned by the daemon)
 //	rave-mate feature <name>      a feature-host subprocess (spawned by the daemon)
 //	rave-mate install|uninstall|status   OS service management
@@ -97,7 +98,9 @@ func main() {
 
 	headless := flag.Bool("headless", false, "run headless for an OS service manager (no tray/window)")
 	svc := flag.Bool("service", false, "alias of --headless")
+	takeover := flag.Bool("takeover", false, "windowed launch stops a running headless service and takes its slot (the service does not return on its own)")
 	flag.Parse()
+	app.SetTakeover(*takeover)
 
 	err := app.Run(*headless || *svc)
 	if exe := app.ReexecTarget(); exe != "" {

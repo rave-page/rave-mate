@@ -14,6 +14,9 @@ import (
 	"rave.page/mate/internal/debuglog"
 )
 
+// StopHint is the command that stops the background service.
+func StopHint() string { return "sc stop " + Name + "   (elevated)" }
+
 // Install registers the Windows Service (auto-start, runs `<exe> --service`). Needs an
 // elevated/admin context - the SCM rejects CreateService otherwise.
 func Install() error {
