@@ -34,3 +34,11 @@ func Hide(c *exec.Cmd) {
 // the real CPU discipline is applied after start by AssignToJobClass (setpriority on the group).
 func LowPriority(*exec.Cmd)         {}
 func BelowNormalPriority(*exec.Cmd) {}
+
+// Outlive drops Hide's Pdeathsig for a child that MUST survive this process (the crash guardian:
+// it exists to relaunch us after we die). Own process group stays. Call after Hide.
+func Outlive(c *exec.Cmd) {
+	if c.SysProcAttr != nil {
+		c.SysProcAttr.Pdeathsig = 0
+	}
+}

@@ -2043,20 +2043,31 @@ func run(parent context.Context, serviceMode bool) error {
 		return nil
 	}
 
-	// Renderer seam: Fyne (default) or the Go-driven HTML/CSS webview (features.ui.renderer).
-	// Both satisfy `frontend`; only ONE is constructed (each builds a window). Coexist until parity.
+	// Renderer seam: the Go-driven HTML/CSS webview (default) or legacy Fyne. Both satisfy
+	// `frontend`; only ONE is constructed (each builds a window). Selection: frontend_select.go -
+	// Fyne only on an explicit renderer="fyne" or a failed host probe (reason logged), never a blank
+	// window.
 	var u frontend
-	// webview is the default; Fyne only on an explicit renderer="fyne" or when the webview host is
-	// unavailable (non-cgo/non-Windows build) or the WebView2 runtime is missing at runtime
-	// (probeWebview) - so a box without WebView2 degrades to Fyne, never a blank window.
-	if cfg.Features.UI.UseWebview() && webui.Available() && webui.ProbeWebview() {
+	var winAttach *uiAttach // Linux webview: re-attach (second launch / ctl show) with a session env
+	runUI := func() { u.Run(cfg.StartHidden) }
+	choice, shellExe, fyneWhy := pickFrontend(frontendHost{goos: runtime.GOOS, useWebview: cfg.Features.UI.UseWebview(),
+		compiled: webui.Available(), webview2: webui.ProbeWebview, linux: linuxWindowProbe(os.Getenv)})
+	switch choice {
+	case uiWebview:
 		u = webui.New(svc)
 		log.Info("ui", "renderer=webview (HTML/CSS)", nil)
-	} else {
-		if cfg.Features.UI.UseWebview() && webui.Available() {
-			log.Warn("ui", "webview default selected but WebView2 runtime not detected - using Fyne", nil)
-		} else if cfg.Features.UI.UseWebview() {
-			log.Warn("ui", "webview default selected but host unavailable (nocgo/non-windows) - using Fyne", nil)
+	case uiWebviewLinux:
+		own := sessionenv.Collect(os.Getenv)
+		w := webui.NewWindowed(svc, shellExe)
+		winAttach = newWindowedAttach(log, shellExe, "", w, own)
+		u = w
+		runUI = func() { w.RunWindow(own, cfg.StartHidden) }
+		log.Info("ui", "renderer=webview (Linux window child; closing the window keeps rave-mate running)", map[string]any{"exe": shellExe})
+	default:
+		if fyneWhy != "" {
+			log.Warn("ui", "webview unavailable - using Fyne", map[string]any{"reason": fyneWhy})
+		} else {
+			log.Info("ui", "renderer=fyne (features.ui.renderer)", nil)
 		}
 		u = ui.New(svc)
 	}
@@ -2136,7 +2147,7 @@ func run(parent context.Context, serviceMode bool) error {
 		perfmon.RegisterProbe("recorder.reconcile", ar.Stats)
 		debuglog.Go(log, "auto-reconcile", func() { ar.Start(ctx) })
 	}
-	ctl = &appControl{log: log, auth: authMgr, cfg: &cfg, mods: mods, ui: u, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
+	ctl = &appControl{log: log, auth: authMgr, cfg: &cfg, mods: mods, ui: u, attach: winAttach, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
 	ctl.autoUpdOff = autoUpdateOffReason(false)
 	debuglog.Go(log, "update-health", func() { confirmUpdateHealth(ctx, log) })
 	remotectl.RegisterScreenshot(remoteCtl, ctl)  // peer-driven app-window + VR-View screenshot
@@ -2193,7 +2204,7 @@ func run(parent context.Context, serviceMode bool) error {
 		<-ctx.Done()
 		u.Stop()
 	})
-	u.Run(cfg.StartHidden)
+	runUI()
 	cancel()
 	shutdown()
 	return nil
@@ -2759,7 +2770,7 @@ type appControl struct {
 	cfg         *config.Config
 	mods        *module.Manager
 	ui          frontend
-	attach      *uiAttach                     // headless service only: on-demand window (Linux attach); nil otherwise
+	attach      *uiAttach                     // Linux webview window host (service on-demand / windowed re-attach); nil otherwise
 	rec         *recorder.Recorder            // local recordings (recorded-set upload); may be nil
 	lib         *libdb.DB                     // sync ledgers (upload status); may be nil
 	syncer      *playsync.Syncer              // play-layer backend sync; may be nil
@@ -2828,13 +2839,22 @@ type plSyncState struct {
 	err        string
 }
 
+// Show raises the window (ctl SHOW / second launch). A Linux window host re-opens a closed window on
+// the last attaching session (attach.go reshow).
 func (c *appControl) Show() {
+	if c.attach != nil {
+		if why := c.attach.reshow(); why != "" && c.log != nil {
+			c.log.Warn("ui", "show: window not opened", map[string]any{"reason": why})
+		}
+		return
+	}
 	if c.ui != nil {
 		c.ui.Show()
 	}
 }
 
-// Attach opens the headless service's window on the caller's session (attach.go).
+// Attach opens the window on the caller's session (attach.go): headless Linux service, or a
+// windowed Linux webview instance whose window was closed. Elsewhere it raises the window.
 func (c *appControl) Attach(v sessionenv.Vars) string {
 	if c.attach == nil {
 		if c.ui != nil {

@@ -4170,6 +4170,8 @@
   },
   "tray": {
     "checkUpdates": "Check for updates",
+    "closedBody": "Still running in the background. Open it again from the launcher; quit with: rave-mate ctl quit",
+    "closedTitle": "rave-mate keeps running",
     "open": "Open rave-mate",
     "quit": "Quit",
     "tooltip": "rave-mate - {version}",

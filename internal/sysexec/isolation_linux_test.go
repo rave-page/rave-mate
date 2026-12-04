@@ -118,3 +118,14 @@ func procNice(t *testing.T, pid int) int {
 	}
 	return n
 }
+
+// Outlive must undo ONLY the parent-death link: the guardian relaunches us after we die, so it
+// cannot die with us (Pdeathsig made it a no-op on Linux before 2026-12-04).
+func TestOutliveDropsPdeathsigKeepsGroup(t *testing.T) {
+	c := exec.Command("true")
+	Hide(c)
+	Outlive(c)
+	if c.SysProcAttr.Pdeathsig != 0 || !c.SysProcAttr.Setpgid {
+		t.Fatalf("Outlive: pdeathsig=%v setpgid=%v", c.SysProcAttr.Pdeathsig, c.SysProcAttr.Setpgid)
+	}
+}

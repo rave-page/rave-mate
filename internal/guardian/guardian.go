@@ -40,6 +40,7 @@ func Spawn(stateDir string) (func(), error) {
 	c := exec.Command(exe, "guardian", stateDir)
 	c.Stdin = r
 	sysexec.Hide(c)
+	sysexec.Outlive(c) // Linux: Hide's Pdeathsig would kill the guardian with us - the one death it must see
 	// Deliberately NOT AssignToJob: the kill-on-close job would take the guardian down with us.
 	if err := c.Start(); err != nil {
 		_ = r.Close()

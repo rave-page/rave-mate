@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -120,6 +121,7 @@ type procShell struct {
 	stopping   chan struct{}   // closed when the last detach's host.Stop returned; nil = none
 	runCtx     context.Context // run()'s context: restarts of a detached child live under it
 	quitting   bool            // terminate() ran: the next gone ends run()
+	onClosed   func()          // user closed the detachable window (after its child is told to stop); may be nil
 }
 
 // attachState is a detachable shell's window lifecycle.
@@ -325,8 +327,11 @@ func (s *procShell) evGone(json.RawMessage) {
 // evClosed: the user closed a detachable window - stop its child, keep the daemon (and run()).
 func (s *procShell) evClosed(json.RawMessage) {
 	if s.detachable {
-		s.log.Info("webui", "window closed - window child stopped, service keeps running", nil)
+		s.log.Info("webui", "window closed - window child stopped, rave-mate keeps running", nil)
 		s.detach()
+		if s.onClosed != nil {
+			go s.onClosed()
+		}
 	}
 }
 
@@ -334,11 +339,12 @@ func (s *procShell) evClosed(json.RawMessage) {
 // UI's onReady); every later one = a RESTART, so the page is rebuilt from state.
 func (s *procShell) onChildReady() {
 	s.pushStream(governor.Snapshot().Streaming, true)
-	activate := false
+	activate, reopen := false, false
 	s.mu.Lock()
 	if s.detachable && s.attachSt == attachStarting {
 		s.attachSt = attachLive
 		close(s.readyCh)
+		reopen = true
 		activate, s.pendingAct = s.pendingAct, false
 	}
 	s.mu.Unlock()
@@ -354,9 +360,11 @@ func (s *procShell) onChildReady() {
 		}
 		return
 	}
-	if activate { // re-attach after a close: user-initiated, come up in front
-		s.log.Info("webui", "window reopened - rebuilding the page from state", map[string]any{"generation": s.gens.Load()})
-		s.sendDirect(procEvShow, procShow{Activate: true})
+	if reopen { // re-attach after a close; user-initiated = come up in front
+		s.log.Info("webui", "window reopened - rebuilding the page from state", map[string]any{"generation": s.gens.Load(), "activate": activate})
+		if activate {
+			s.sendDirect(procEvShow, procShow{Activate: true})
+		}
 	} else {
 		s.log.Warn("webui", "webview child restarted - rebuilding the page from state", map[string]any{
 			"generation": s.gens.Load(),
@@ -375,16 +383,24 @@ func (s *procShell) onChildDown() { s.hwndV.Store(0) }
 // mirroring the in-proc message loop. A child CRASH never returns here: the Host restarts it and
 // the page is rebuilt (onReattach).
 func (s *procShell) run(initialHTML string, startHidden bool) {
-	s.mu.Lock()
-	s.lastHTML, s.hidden = initialHTML, startHidden
-	s.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
+	s.lastHTML, s.hidden = initialHTML, startHidden
 	s.runCtx = ctx
+	s.everRun = true
+	// Detachable: spawn only for a pending attach; an idle shell (windowed start-hidden) waits for one.
+	spawn := !s.detachable || s.attachSt == attachStarting
 	s.mu.Unlock()
 	go s.writer()
 	go s.wedgeWatch()
 	governor.OnChange(s.onGovernor)
+	if !spawn {
+		<-s.done
+		cancel()
+		close(s.stopW)
+		s.host.Stop()
+		return
+	}
 	if err := s.host.Start(ctx); err != nil {
 		s.log.Error("webui", "webview child could not start", map[string]any{"error": err.Error()})
 		s.finish()
@@ -439,8 +455,11 @@ func (s *procShell) hwnd() uintptr { return uintptr(s.hwndV.Load()) }
 // captureRegion has the CHILD capture its own window to path - same-process PrintWindow, the only
 // path that actually renders. Direct lane, so a ctl screenshot never queues behind a patch stream.
 func (s *procShell) captureRegion(path string, x, y, w, h int) error {
-	if s.hwndV.Load() == 0 {
+	if runtime.GOOS == "windows" && s.hwndV.Load() == 0 { // the Linux child reports no handle: it answers itself
 		return errors.New("no window handle")
+	}
+	if s.detachable && !s.windowLive() {
+		return errors.New("no window attached")
 	}
 	rid := "s" + strconv.FormatUint(s.shotSeq.Add(1), 10)
 	ch := make(chan string, 1)
@@ -630,11 +649,18 @@ func (s *procShell) pushStream(on bool, force bool) {
 // returned channel closes when the window is up. A live window is only raised (its child stays on
 // the session it was opened for).
 func (s *procShell) attach(v sessionenv.Vars) (ready <-chan struct{}, first bool) {
+	return s.attachAs(v, true)
+}
+
+// attachAs is attach with the activation policy: activate=false = a self-relaunched instance's
+// first window (guardian / self-update / GPU-fault relaunch) - shown, never focus-stealing
+// (focuspolicy.go).
+func (s *procShell) attachAs(v sessionenv.Vars, activate bool) (ready <-chan struct{}, first bool) {
 	s.mu.Lock()
 	switch s.attachSt {
 	case attachLive:
 		s.mu.Unlock()
-		s.show(true)
+		s.show(activate)
 		done := make(chan struct{})
 		close(done)
 		return done, false
@@ -644,7 +670,7 @@ func (s *procShell) attach(v sessionenv.Vars) (ready <-chan struct{}, first bool
 		return r, false
 	}
 	s.childEnv = v
-	s.hidden, s.bgLaunch, s.pendingAct = false, false, true
+	s.hidden, s.bgLaunch, s.pendingAct = false, !activate, activate
 	s.readyCh = make(chan struct{})
 	ready = s.readyCh
 	first = !s.everRun
@@ -656,6 +682,9 @@ func (s *procShell) attach(v sessionenv.Vars) (ready <-chan struct{}, first bool
 		go func() {
 			if stopping != nil {
 				<-stopping // never start over a session still being reaped
+			}
+			if ctx == nil { // run() not entered yet (windowed boot): it spawns for this pending attach
+				return
 			}
 			if err := s.host.Start(ctx); err != nil {
 				s.log.Error("webui", "window child could not start", map[string]any{"error": err.Error()})

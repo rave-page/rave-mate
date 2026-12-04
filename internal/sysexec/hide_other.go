@@ -13,3 +13,6 @@ func LowPriority(c *exec.Cmd) {}
 
 // BelowNormalPriority is a no-op off Windows for now.
 func BelowNormalPriority(c *exec.Cmd) {}
+
+// Outlive is a no-op here: Hide sets no parent-death link.
+func Outlive(*exec.Cmd) {}
