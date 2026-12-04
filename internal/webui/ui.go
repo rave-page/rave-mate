@@ -137,6 +137,8 @@ type UI struct {
 
 	actQ chan actMsg // page-originated acts → the single serial actWorker (maxActQueue, drop-newest)
 
+	ownsRun bool // windowed Linux (NewWindowed): main runs Run; attaches never start it (attach.go)
+
 	setMu       sync.Mutex      // guards the Settings-tab view state below
 	setSec      string          // active settings sub-tab (section id); "" = first
 	setQuery    string          // live settings-search text

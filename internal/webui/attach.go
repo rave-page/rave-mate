@@ -16,10 +16,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
+	"rave.page/mate/internal/i18n"
 	"rave.page/mate/internal/sessionenv"
 	"rave.page/mate/internal/sysexec"
+	"rave.page/mate/internal/sysnotify"
 	"rave.page/mate/internal/ui"
 )
 
@@ -107,6 +110,30 @@ func NewAttachable(svc ui.Services, exe string) *UI {
 	return newUI(svc, exe)
 }
 
+// NewWindowed builds the WINDOWED Linux webview UI: exe is its detachable window child. Closing the
+// window stops only the child (no tray on Linux - the process keeps running, "tray app, not
+// quit-on-close"); a second launch re-attaches with its session env. main drives RunWindow.
+func NewWindowed(svc ui.Services, exe string) *UI {
+	u := newUI(svc, exe)
+	u.ownsRun = true
+	if ps, ok := u.shell.(*procShell); ok {
+		var once sync.Once
+		ps.onClosed = func() {
+			once.Do(func() { _ = sysnotify.Send(i18n.T("tray.closedTitle"), i18n.T("tray.closedBody")) })
+		}
+	}
+	return u
+}
+
+// RunWindow opens the first window on session v (unless startHidden) and blocks until Stop -
+// window closes in between do not return. activation follows svc.BackgroundLaunch (focuspolicy.go).
+func (u *UI) RunWindow(v sessionenv.Vars, startHidden bool) {
+	if ps, ok := u.shell.(*procShell); ok && ps.detachable && !startHidden {
+		ps.attachAs(v, !u.svc.BackgroundLaunch)
+	}
+	u.Run(startHidden)
+}
+
 // AttachWindow opens the window for session env v (or raises the open one) and waits up to wait
 // for it to come up. A child that does not come up is stopped again and the reason returned.
 func (u *UI) AttachWindow(v sessionenv.Vars, wait time.Duration) error {
@@ -115,7 +142,7 @@ func (u *UI) AttachWindow(v sessionenv.Vars, wait time.Duration) error {
 		return errors.New("no detachable window host")
 	}
 	ready, first := ps.attach(v)
-	if first {
+	if first && !u.ownsRun {
 		go u.Run(false)
 	}
 	select {

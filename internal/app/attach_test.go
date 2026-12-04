@@ -13,16 +13,39 @@ import (
 )
 
 type fakeFrontend struct {
-	mu      sync.Mutex
-	opens   []sessionenv.Vars
-	fail    error
-	stopped bool
+	frontend // ctl seam; methods a test does not override panic (never reached)
+	mu       sync.Mutex
+	opens    []sessionenv.Vars
+	fail     error
+	stopped  bool
+	open     bool
+	clicks   []string
+}
+
+func (f *fakeFrontend) WindowOpen() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.open
+}
+
+func (f *fakeFrontend) Snapshot() string { return "tab live\n" }
+
+func (f *fakeFrontend) Click(q string) bool {
+	f.mu.Lock()
+	f.clicks = append(f.clicks, q)
+	f.mu.Unlock()
+	return true
+}
+
+func (f *fakeFrontend) Screenshot(string) error {
+	return errors.New("screenshot not supported by the Linux window child")
 }
 
 func (f *fakeFrontend) AttachWindow(v sessionenv.Vars, _ time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opens = append(f.opens, v)
+	f.open = f.fail == nil
 	return f.fail
 }
 
@@ -177,5 +200,23 @@ func TestHandleConnAttachRefusesNonTCPPeer(t *testing.T) {
 	line, _ := bufio.NewReader(c1).ReadString('\n')
 	if !strings.HasPrefix(line, "refused: ") {
 		t.Fatalf("reply = %q, want refused", line)
+	}
+}
+
+// TestWindowedReshowUsesOwnSession: windowed Linux webview - a bare SHOW (no session env) on a closed
+// window reopens it on the instance's own session; an ATTACH from another session replaces that.
+func TestWindowedReshowUsesOwnSession(t *testing.T) {
+	ff := &fakeFrontend{}
+	own := sessionenv.Vars{"WAYLAND_DISPLAY": "wayland-0"}
+	c := &appControl{attach: newWindowedAttach(nil, "/x/rave-shell", "", ff, own)}
+	c.Show()
+	if len(ff.opens) != 1 || ff.opens[0]["WAYLAND_DISPLAY"] != "wayland-0" {
+		t.Fatalf("SHOW did not reopen on own session: %v", ff.opens)
+	}
+	if r := c.Attach(sessionenv.Vars{"DISPLAY": ":1"}); r != "ok" || c.attach.lastEnv["DISPLAY"] != ":1" {
+		t.Fatalf("attach = %q last=%v", r, c.attach.lastEnv)
+	}
+	if why := (&uiAttach{probed: true, capOK: true, cur: ff}).reshow(); !strings.Contains(why, "ctl show") {
+		t.Fatalf("reshow without a session = %q", why)
 	}
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -38,9 +39,20 @@ const (
 	uiTokNone    = "ui=none"
 )
 
+// STATUS token for the window itself, beside the capability token: window=open | window=closed.
+const (
+	winTokOpen   = "window=open"
+	winTokClosed = "window=closed"
+)
+
+// noWindowReply is the ctl reply to a UI command while no window is up (service detached, or a
+// windowed Linux instance whose window the user closed).
+const noWindowReply = "no window attached - launch rave-mate or `rave-mate ctl show`"
+
 // attachFrontend is the lazily-built UI (webui.UI) as the attacher needs it.
 type attachFrontend interface {
 	AttachWindow(v sessionenv.Vars, wait time.Duration) error
+	WindowOpen() bool
 	Stop()
 }
 
@@ -57,6 +69,7 @@ type uiAttach struct {
 	capExe  string
 	capAt   time.Time
 	cur     attachFrontend
+	lastEnv sessionenv.Vars // session of the last attach: a bare SHOW (no env) reopens on it
 	stopped bool
 	opMu    sync.Mutex // serializes attaches (one window, one build)
 }
@@ -115,6 +128,7 @@ func (a *uiAttach) attach(v sessionenv.Vars) string {
 		a.cur = a.build(exe)
 	}
 	f := a.cur
+	a.lastEnv = v
 	a.mu.Unlock()
 	if err := f.AttachWindow(v, attachReadyWait); err != nil {
 		if a.log != nil {
@@ -126,6 +140,43 @@ func (a *uiAttach) attach(v sessionenv.Vars) string {
 		a.log.Info("ui", "attach: window open", nil)
 	}
 	return "ok"
+}
+
+// newWindowedAttach is the attacher of a WINDOWED Linux webview instance: capability already proven
+// (frontend selection probed), frontend built, own session env remembered for a bare SHOW.
+func newWindowedAttach(log *logbus.Bus, exe, probe string, f attachFrontend, own sessionenv.Vars) *uiAttach {
+	return &uiAttach{log: log, probed: true, capOK: true, capWhy: probe, capExe: exe, capAt: time.Now(),
+		cur: f, lastEnv: own}
+}
+
+// current is the built frontend, nil before the first attach.
+func (a *uiAttach) current() attachFrontend {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cur
+}
+
+// windowToken is the STATUS window token (never blocks on the child).
+func (a *uiAttach) windowToken() string {
+	if f := a.current(); f != nil && f.WindowOpen() {
+		return winTokOpen
+	}
+	return winTokClosed
+}
+
+// reshow serves a bare SHOW (no session env: pre-attach client, tray-less raise): raise the open
+// window, else reopen on the last attaching session. "" = done; else why not.
+func (a *uiAttach) reshow() string {
+	a.mu.Lock()
+	v := a.lastEnv
+	a.mu.Unlock()
+	if len(v) == 0 {
+		return "no session to open a window on - run `rave-mate ctl show` from the desktop session"
+	}
+	if r := a.attach(v); r != "ok" {
+		return r
+	}
+	return ""
 }
 
 // stop tears the frontend down (service shutdown).
@@ -167,4 +218,18 @@ func requestAttach(getenv func(string) string) (string, error) {
 	}
 	out, err := SendMultiTimeout(attachCmd+" "+tok, attachReplyWait)
 	return strings.TrimSpace(out), err
+}
+
+// ShowWindow is `ctl show`: on Linux with a desktop session it ATTACHes with that session's env (a
+// detached service / closed window opens HERE; same-uid checked by the holder); else plain SHOW.
+func ShowWindow() (string, error) {
+	return showWindow(attachSupported, os.Getenv, requestAttach, Send)
+}
+
+func showWindow(linux bool, getenv func(string) string, attach func(func(string) string) (string, error),
+	send func(string) (string, error)) (string, error) {
+	if linux && sessionenv.Collect(getenv).Validate() == nil {
+		return attach(getenv)
+	}
+	return send(showMsg)
 }

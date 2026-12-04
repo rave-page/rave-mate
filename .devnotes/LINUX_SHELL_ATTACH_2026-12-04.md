@@ -24,8 +24,65 @@ KDE launcher ─ rave-mate (bare) ──STATUS──▶ rave-mate --service (sys
 - Child that never comes up: ATTACH waits 10 s for ready, then stops the host and replies
   `failed: <featurehost lastErr>`; host `MaxAttempts=3` stops respawn loops into a dead display.
 - Service stop with a window open: terminate → child quits; Pdeathsig (sysexec.Hide) backstop.
-- Windowed holder / Windows / macOS: unchanged. `--takeover` unchanged. A bare Linux launch with NO
-  service still runs windowed (Fyne) - attach is service-only.
+- Windows / macOS: unchanged. `--takeover` unchanged. A bare Linux launch with NO service runs
+  windowed on the SAME window child (follow-up below), not Fyne.
+
+## Follow-up 2026-12-04 (owner rejected the remaining gaps)
+
+### A - windowed Linux = webview, not Fyne
+
+`internal/app/frontend_select.go` `pickFrontend` (pure, table-tested: OS x renderer x probe):
+
+| OS | renderer | probe | frontend |
+|---|---|---|---|
+| windows | default/webview | WebView2 runtime ok | webview |
+| windows | default/webview | no runtime / nocgo | Fyne, Warn `reason=...` |
+| linux | default/webview | desktop session in env + `rave-shell --probe` ok | webview (detachable rave-shell) |
+| linux | default/webview | no session / probe fails | Fyne, Warn `reason=Linux window child unusable: <probe line>` |
+| any | `fyne` | not run | Fyne, Info (no degradation) |
+| darwin | default | - | Fyne, Warn `no webview host on darwin` |
+
+Close semantics, windowed Linux (no tray in the Linux shell; tray-app rule = never quit-on-close):
+closing the window stops the window CHILD only; the process keeps running headless-like (governor
+idles livePush), one-time OS notification "rave-mate keeps running - open it again from the
+launcher; quit: `rave-mate ctl quit`". Reopen paths:
+- second bare launch → arbitration `arbShow`; holder STATUS carries `ui=attach` → `ATTACH <env>`
+  with the LAUNCHER's session env (child respawned on that session, activated). Fallback: SHOW.
+- bare `SHOW` (old client, or no display in the caller) → `uiAttach.reshow`: reopen on the last
+  attaching session (windowed: the instance's own).
+- `features.ui.startHidden`: no child at boot; first show/launch spawns it.
+- Quit: `rave-mate ctl quit` / SIGTERM / logout. No in-window Quit yet (limit below).
+
+Relaunches: guardian (`RAVE_BG_LAUNCH`) and self-update (`RAVE_AWAIT_RESTART`) set
+BackgroundLaunch → first window `attachAs(activate=false)`: shown, never focus-stealing; later
+user attaches activate. Guardian fix: `sysexec.Hide` sets Pdeathsig on Linux, so the guardian died
+WITH the process it exists to relaunch (never relaunched anything on Linux). `sysexec.Outlive` drops
+it for the guardian (own process group kept).
+
+### B - ctl reaches the window; mode ≠ window
+
+- `appControl.service` = mode. STATUS prefix stays `rave-mate service` / `rave-mate windowed`
+  (classifyHolder + Windows takeover unchanged); `ctl.ui` stays nil in service mode.
+- Tokens (Linux window host only): `ui=attach|probing|none(<why>)` = capability, `window=open|closed`
+  = window itself. Pinned in `TestStatusStrings`:
+  `rave-mate service | api=… | … | ui=attach | window=open|closed`,
+  `rave-mate windowed | … | ui=attach | window=…` (Linux webview), `rave-mate windowed | …` (others).
+- UI ctl commands (snapshot/click/act/tap/tap2/drag/type/read/set/screenshot*/scroll/resize/tab)
+  go through `appControl.window()`; no window → "error: no window attached - launch rave-mate or
+  `rave-mate ctl show`" (hostless Windows/macOS service: `error: no UI - running in service
+  mode`); ctl exits 1 on `error:`/`failed:`.
+- `ctl show` on Linux with a desktop session sends `ATTACH <env>` (same allow-list + same-uid check
+  as a bare launch) → a detached service opens the window on the caller's session. No display in
+  the caller → plain SHOW → reopen on the last session.
+- Screenshot: `failed: <child reason>`. procShell no longer pre-fails on the Linux child's zero
+  window handle. A page-side capture is not possible without a JS rasterizer dep (no
+  foreignObject path that survives WebKit's canvas tainting with our CSS/fonts) → needs the shell:
+  `shot{rid,path,x,y,w,h}` on the GTK thread → `webkit_web_view_get_snapshot(view,
+  WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_NONE, NULL, cb, ud)` → cb:
+  `webkit_web_view_get_snapshot_finish` → `GdkTexture*` (6.0) → full: `gdk_texture_save_to_png`;
+  region (device px, w/h<=0 = full): `gdk_texture_downloader`/`gdk_texture_download` to RGBA, crop,
+  `gdk_memory_texture_new` + save; reply `shotres{rid,err}` within procShotTimeout (5 s). Routed to
+  the surfaces owner (linshell.zig).
 
 ## Protocol deltas
 
@@ -126,6 +183,24 @@ Service unit needs nothing new: display env comes from the launcher per ATTACH.
 - Not exercised: a WebKit web process with its bubblewrap sandbox (containers run
   `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`), real input/focus, GPU.
 
+- Follow-up (A+B), Linux box (trixie, tags `pipewire zigdsp zigui zigvr shellembed`): vet + tests of
+  app/webui/sysexec/guardian/sessionenv incl. B6 gates against the Linux rave-shell, windowed
+  procShell gates (background first window, start-hidden), `TestOutliveDropsPdeathsigKeepsGroup`.
+- Follow-up, Arch + headless weston, real daemon (nightly tags): (4a) no WebKitGTK, bare launch →
+  Fyne, log `webview unavailable - using Fyne reason=Linux window child unusable: missing:
+  libgtk-4.so.1 ...`, no child; (4b) service: hint with reason, `ctl click` → no-window error, exit 1;
+  (1) no service, bare launch → webview (holder's child, holder env), `ctl snapshot|tab|click` work,
+  `ctl screenshot` → `failed: screenshot not supported by the Linux window child` exit 1, launch
+  while open = raise only, `ctl quit` → exit, no orphan; (1b) window closed → process alive,
+  `window=closed`, `ctl snapshot` error exit 1, next launch respawns the child with the LAUNCHER's
+  env; (2) service: no-window error before attach, attach → `window=open`, mode still `service`,
+  snapshot/click work; (2b)+(3) after close: click error, `ctl show` from a session → ok, service's
+  child with the ctl caller's env; `ctl show` without display → reopen on last session; (5) kill -9
+  of a guardian-armed windowed holder → guardian relaunches → webview window again.
+- Windows: `go vet ./...`, `go test ./...`, `-tags zigui` TestZig goldens green.
+- Note: ctl evals right after `window=open` can hit evalTimeout (3 s) while the page still loads in
+  software-rendered WebKit; ~3 s later snapshot = ~30 ms.
+
 ## Unverified
 
 - Real KDE Plasma Wayland session on sus: focus/activation with the launcher's
@@ -135,8 +210,15 @@ Service unit needs nothing new: display env comes from the launcher per ATTACH.
 - Long-run memory of a service that keeps the webview UI state after a close (UI updater manager
   also starts on first attach, next to the service's own unattended updater - both read the same
   feed; only user-initiated installs act).
-- ctl UI commands (snapshot/click/screenshot) against an attached window: service ctl still
-  answers in service mode (`ctl.ui` stays nil so STATUS keeps its `rave-mate service` prefix).
+- Remaining limits (follow-up): no in-window Quit on Linux (`ctl quit` only); screenshot needs the
+  shell snapshot above; self-update relaunch on Linux windowed not exercised end-to-end (no feed in
+  the container) - same BackgroundLaunch seam as the guardian path, which was; non-activation of a
+  relaunched window proven by unit gate only (headless weston has no focus to observe); native file
+  pickers for the web studio client (`studioSrv.SetPicker`) are Windows-only in webui - Linux
+  webview returns "no picker" where Fyne opened a dialog (in-page browser unaffected).
+- Rig (sus) additions: no service → KDE launch → webview window (not Fyne); close → `pgrep -fa
+  'rave-mate$'` still there + notification; relaunch → window back; `rave-mate ctl show` from a
+  terminal in the session → opens on that session.
 
 ## Rig test (sus, after the nightly with this change lands + infra installed webkitgtk-6.0)
 

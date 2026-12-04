@@ -41,3 +41,6 @@ func BelowNormalPriority(c *exec.Cmd) {
 	}
 	c.SysProcAttr.CreationFlags |= belowNormalPriorityClass
 }
+
+// Outlive is a no-op on Windows: Hide sets no parent-death link (the job object is separate).
+func Outlive(*exec.Cmd) {}

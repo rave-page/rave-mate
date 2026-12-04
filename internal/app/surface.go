@@ -80,7 +80,8 @@ func (c *appControl) SurfaceTest(args string) string {
 
 // surfaceHole toggles the child's test element. Pure command plumbing - one bool crosses.
 func (c *appControl) surfaceHole(on bool) string {
-	s, ok := c.ui.(interface{ SurfaceTest(on bool) string })
+	w, _ := c.window()
+	s, ok := w.(interface{ SurfaceTest(on bool) string })
 	if !ok {
 		return "unsupported (webview renderer only)"
 	}
@@ -215,7 +216,8 @@ func (c *appControl) surfaceStats() string {
 
 // sampleSurface has the child crop its own window to the presenting surface and reads the PNG back.
 func (c *appControl) sampleSurface() (*image.NRGBA, error) {
-	s, ok := c.ui.(interface{ SurfaceShot(path string) error })
+	w, _ := c.window()
+	s, ok := w.(interface{ SurfaceShot(path string) error })
 	if !ok {
 		return nil, fmt.Errorf("unsupported (needs the zig window child)")
 	}

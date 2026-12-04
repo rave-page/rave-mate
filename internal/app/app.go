@@ -8,6 +8,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -2010,7 +2011,7 @@ func run(parent context.Context, serviceMode bool) error {
 	}
 
 	if serviceMode {
-		ctl = &appControl{log: log, auth: authMgr, cfg: &cfg, mods: mods, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
+		ctl = &appControl{service: true, log: log, auth: authMgr, cfg: &cfg, mods: mods, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
 		remotectl.RegisterScreenshot(remoteCtl, ctl)  // peer-driven app/VR-View screenshot (VR works headless)
 		remotectl.RegisterVRDiag(remoteCtl, ctl)      // peer-driven VR input/binding diagnostics
 		remotectl.RegisterPerf(remoteCtl, ctl)        // peer-driven perf diagnosis (remote-perf)
@@ -2043,20 +2044,31 @@ func run(parent context.Context, serviceMode bool) error {
 		return nil
 	}
 
-	// Renderer seam: Fyne (default) or the Go-driven HTML/CSS webview (features.ui.renderer).
-	// Both satisfy `frontend`; only ONE is constructed (each builds a window). Coexist until parity.
+	// Renderer seam: the Go-driven HTML/CSS webview (default) or legacy Fyne. Both satisfy
+	// `frontend`; only ONE is constructed (each builds a window). Selection: frontend_select.go -
+	// Fyne only on an explicit renderer="fyne" or a failed host probe (reason logged), never a blank
+	// window.
 	var u frontend
-	// webview is the default; Fyne only on an explicit renderer="fyne" or when the webview host is
-	// unavailable (non-cgo/non-Windows build) or the WebView2 runtime is missing at runtime
-	// (probeWebview) - so a box without WebView2 degrades to Fyne, never a blank window.
-	if cfg.Features.UI.UseWebview() && webui.Available() && webui.ProbeWebview() {
+	var winAttach *uiAttach // Linux webview: re-attach (second launch / ctl show) with a session env
+	runUI := func() { u.Run(cfg.StartHidden) }
+	choice, shellExe, fyneWhy := pickFrontend(frontendHost{goos: runtime.GOOS, useWebview: cfg.Features.UI.UseWebview(),
+		compiled: webui.Available(), webview2: webui.ProbeWebview, linux: linuxWindowProbe(os.Getenv)})
+	switch choice {
+	case uiWebview:
 		u = webui.New(svc)
 		log.Info("ui", "renderer=webview (HTML/CSS)", nil)
-	} else {
-		if cfg.Features.UI.UseWebview() && webui.Available() {
-			log.Warn("ui", "webview default selected but WebView2 runtime not detected - using Fyne", nil)
-		} else if cfg.Features.UI.UseWebview() {
-			log.Warn("ui", "webview default selected but host unavailable (nocgo/non-windows) - using Fyne", nil)
+	case uiWebviewLinux:
+		own := sessionenv.Collect(os.Getenv)
+		w := webui.NewWindowed(svc, shellExe)
+		winAttach = newWindowedAttach(log, shellExe, "", w, own)
+		u = w
+		runUI = func() { w.RunWindow(own, cfg.StartHidden) }
+		log.Info("ui", "renderer=webview (Linux window child; closing the window keeps rave-mate running)", map[string]any{"exe": shellExe})
+	default:
+		if fyneWhy != "" {
+			log.Warn("ui", "webview unavailable - using Fyne", map[string]any{"reason": fyneWhy})
+		} else {
+			log.Info("ui", "renderer=fyne (features.ui.renderer)", nil)
 		}
 		u = ui.New(svc)
 	}
@@ -2136,7 +2148,7 @@ func run(parent context.Context, serviceMode bool) error {
 		perfmon.RegisterProbe("recorder.reconcile", ar.Stats)
 		debuglog.Go(log, "auto-reconcile", func() { ar.Start(ctx) })
 	}
-	ctl = &appControl{log: log, auth: authMgr, cfg: &cfg, mods: mods, ui: u, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
+	ctl = &appControl{log: log, auth: authMgr, cfg: &cfg, mods: mods, ui: u, attach: winAttach, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
 	ctl.autoUpdOff = autoUpdateOffReason(false)
 	debuglog.Go(log, "update-health", func() { confirmUpdateHealth(ctx, log) })
 	remotectl.RegisterScreenshot(remoteCtl, ctl)  // peer-driven app-window + VR-View screenshot
@@ -2193,7 +2205,7 @@ func run(parent context.Context, serviceMode bool) error {
 		<-ctx.Done()
 		u.Stop()
 	})
-	u.Run(cfg.StartHidden)
+	runUI()
 	cancel()
 	shutdown()
 	return nil
@@ -2758,8 +2770,9 @@ type appControl struct {
 	auth        *auth.Manager
 	cfg         *config.Config
 	mods        *module.Manager
-	ui          frontend
-	attach      *uiAttach                     // headless service only: on-demand window (Linux attach); nil otherwise
+	service     bool                          // headless --service: STATUS mode token (arbitration + Windows takeover key on it)
+	ui          frontend                      // windowed frontend; nil in service mode (an attached window is reached via attach)
+	attach      *uiAttach                     // Linux webview window host (service on-demand / windowed re-attach); nil otherwise
 	rec         *recorder.Recorder            // local recordings (recorded-set upload); may be nil
 	lib         *libdb.DB                     // sync ledgers (upload status); may be nil
 	syncer      *playsync.Syncer              // play-layer backend sync; may be nil
@@ -2828,13 +2841,22 @@ type plSyncState struct {
 	err        string
 }
 
+// Show raises the window (ctl SHOW / second launch). A Linux window host re-opens a closed window on
+// the last attaching session (attach.go reshow).
 func (c *appControl) Show() {
+	if c.attach != nil {
+		if why := c.attach.reshow(); why != "" && c.log != nil {
+			c.log.Warn("ui", "show: window not opened", map[string]any{"reason": why})
+		}
+		return
+	}
 	if c.ui != nil {
 		c.ui.Show()
 	}
 }
 
-// Attach opens the headless service's window on the caller's session (attach.go).
+// Attach opens the window on the caller's session (attach.go): headless Linux service, or a
+// windowed Linux webview instance whose window was closed. Elsewhere it raises the window.
 func (c *appControl) Attach(v sessionenv.Vars) string {
 	if c.attach == nil {
 		if c.ui != nil {
@@ -2885,61 +2907,92 @@ func (c *appControl) GPUSelfTest() string {
 	return "ok - simulating GPU hang; rave-mate will relaunch itself now"
 }
 
+// window is the UI ctl's UI commands drive. Mode (service/windowed) is separate: a Linux window
+// host answers only while its window is up; err text = the ctl reply.
+func (c *appControl) window() (frontend, error) {
+	if c.attach != nil {
+		f := c.attach.current()
+		if f == nil || !f.WindowOpen() {
+			return nil, errors.New(noWindowReply)
+		}
+		if fe, ok := f.(frontend); ok {
+			return fe, nil
+		}
+		return nil, errors.New(noWindowReply)
+	}
+	if c.ui != nil {
+		return c.ui, nil
+	}
+	return nil, errors.New("no UI - running in service mode")
+}
+
+// WindowErr gates ctl UI commands (instance.go): "" = a window is up; else the reply line.
+func (c *appControl) WindowErr() string {
+	if _, err := c.window(); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
 func (c *appControl) SelectTab(name string) (bool, []string) {
-	if c.ui == nil {
+	w, err := c.window()
+	if err != nil {
 		return false, nil
 	}
-	return c.ui.SelectTab(name)
+	return w.SelectTab(name)
 }
 
 func (c *appControl) Snapshot() string {
-	if c.ui == nil {
-		return "(no UI - running in service mode)\n"
+	w, err := c.window()
+	if err != nil {
+		return "(" + err.Error() + ")\n"
 	}
-	return c.ui.Snapshot()
+	return w.Snapshot()
 }
 
-func (c *appControl) Resize(w, h float32) bool {
-	if c.ui == nil || w < 1 || h < 1 {
+func (c *appControl) Resize(wd, h float32) bool {
+	w, err := c.window()
+	if err != nil || wd < 1 || h < 1 {
 		return false
 	}
-	c.ui.Resize(w, h)
+	w.Resize(wd, h)
 	return true
 }
 
 func (c *appControl) Click(query string) bool {
-	if c.ui == nil || query == "" {
+	w, err := c.window()
+	if err != nil || query == "" {
 		return false
 	}
-	return c.ui.Click(query)
+	return w.Click(query)
 }
 
 // Act posts a raw UI action through the page act pipeline - a webview-renderer
 // capability (interface assertion; Fyne/service mode = unsupported).
 func (c *appControl) Act(act, val string) bool {
 	type acter interface{ Act(act, val string) bool }
-	if a, ok := c.ui.(acter); ok {
+	w, _ := c.window()
+	if a, ok := w.(acter); ok {
 		return a.Act(act, val)
 	}
 	return false
 }
 
 func (c *appControl) Tap(x, y float32) bool {
-	if c.ui == nil {
+	w, err := c.window()
+	if err != nil {
 		return false
 	}
-	return c.ui.Tap(x, y)
+	return w.Tap(x, y)
 }
 
 // Drag plays a real pointer gesture (down→move→up) so ctl can reach [data-actpos] surfaces.
 func (c *appControl) Drag(x, y, x2, y2 float32) bool {
-	if c.ui == nil {
-		return false
-	}
 	type dragger interface {
 		Drag(x, y, x2, y2 float32) bool
 	}
-	d, ok := c.ui.(dragger)
+	w, _ := c.window()
+	d, ok := w.(dragger)
 	if !ok {
 		return false
 	}
@@ -2947,54 +3000,75 @@ func (c *appControl) Drag(x, y, x2, y2 float32) bool {
 }
 
 func (c *appControl) TapSecondary(x, y float32) bool {
-	if c.ui == nil {
+	w, err := c.window()
+	if err != nil {
 		return false
 	}
-	return c.ui.TapSecondary(x, y)
+	return w.TapSecondary(x, y)
 }
 
 func (c *appControl) Type(text string) bool {
-	if c.ui == nil {
+	w, err := c.window()
+	if err != nil {
 		return false
 	}
-	return c.ui.Type(text)
+	return w.Type(text)
 }
 
 func (c *appControl) Read(query string) (string, bool) {
-	if c.ui == nil {
+	w, err := c.window()
+	if err != nil {
 		return "", false
 	}
-	return c.ui.Read(query)
+	return w.Read(query)
 }
 
 func (c *appControl) Set(query, value string) bool {
-	if c.ui == nil {
+	w, err := c.window()
+	if err != nil {
 		return false
 	}
-	return c.ui.Set(query, value)
+	return w.Set(query, value)
 }
 
 // Scroll scrolls the main content pane (ctl SCROLL). Webview renderer only - resolved by
 // type assertion so the frontend seam (and the Fyne renderer) stays untouched.
 func (c *appControl) Scroll(y float32) bool {
-	s, ok := c.ui.(interface{ Scroll(y float32) bool })
+	w, _ := c.window()
+	s, ok := w.(interface{ Scroll(y float32) bool })
 	return ok && s.Scroll(y)
 }
 
-func (c *appControl) Screenshot(path string) bool {
-	if c.ui == nil || path == "" {
-		return false
+// Screenshot captures the window to path (peer remote-screenshot seam).
+func (c *appControl) Screenshot(path string) bool { return c.ScreenshotTo(path) == "ok" }
+
+// ScreenshotTo captures the window to path; reply "ok" | "failed: <why>" (ctl SCREENSHOT).
+func (c *appControl) ScreenshotTo(path string) string {
+	w, err := c.window()
+	if err == nil && path == "" {
+		err = errors.New("empty path")
 	}
-	return c.ui.Screenshot(path) == nil
+	if err == nil {
+		err = w.Screenshot(path)
+	}
+	return shotReply(err)
+}
+
+func shotReply(err error) string {
+	if err != nil {
+		return "failed: " + err.Error()
+	}
+	return "ok"
 }
 
 // ScreenshotAll sweeps every tab (+scroll positions) to PNGs + report.txt in dir
 // (ctl SCREENSHOT-ALL) - the visual-verification pass over the whole UI.
 func (c *appControl) ScreenshotAll(dir string) string {
-	if c.ui == nil {
-		return "error: no UI (service mode)"
+	w, err := c.window()
+	if err != nil {
+		return "error: " + err.Error()
 	}
-	report, err := c.ui.ScreenshotAll(dir)
+	report, err := w.ScreenshotAll(dir)
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -3003,11 +3077,16 @@ func (c *appControl) ScreenshotAll(dir string) string {
 	return "ok " + head + " report=" + filepath.Join(dir, "report.txt")
 }
 
-func (c *appControl) ScreenshotRegion(path string, x, y, w, h float32) bool {
-	if c.ui == nil || path == "" {
-		return false
+// ScreenshotRegion captures a sub-rect; reply like Screenshot.
+func (c *appControl) ScreenshotRegion(path string, x, y, wd, h float32) string {
+	w, err := c.window()
+	if err == nil && path == "" {
+		err = errors.New("empty path")
 	}
-	return c.ui.ScreenshotRegion(path, x, y, w, h) == nil
+	if err == nil {
+		err = w.ScreenshotRegion(path, x, y, wd, h)
+	}
+	return shotReply(err)
 }
 
 // ScreenshotVR captures the SteamVR VR-View mirror window to a PNG (ctl SCREENSHOT-VR). Gated by
@@ -3425,7 +3504,7 @@ func (c *appControl) Status() string {
 		}
 	}
 	mode := "windowed"
-	if c.ui == nil {
+	if c.service {
 		mode = "service"
 	}
 	s := fmt.Sprintf("rave-mate %s | api=%s | signed_in=%v | features=[%s] | running=[traktor=%v studio=%v]",
@@ -3435,7 +3514,7 @@ func (c *appControl) Status() string {
 		s += " | build=" + version.Build + " | update=" + u
 	}
 	if c.attach != nil {
-		s += " | " + c.attach.statusToken()
+		s += " | " + c.attach.statusToken() + " | " + c.attach.windowToken()
 	}
 	return s
 }

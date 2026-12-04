@@ -121,6 +121,13 @@ func arbitrate(parent context.Context, l launchKind) (*instance, bool, error) {
 	case arbStandby:
 		return standby(parent, os.Stderr, st)
 	case arbShow:
+		// Linux webview holder (ui token): a closed window is reopened on THIS launch's session.
+		if canAttach {
+			if reply, err := requestAttach(os.Getenv); err == nil && reply == "ok" {
+				fmt.Fprintln(os.Stderr, "rave-mate: already running - showing its window.")
+				return nil, false, nil
+			}
+		}
 		_ = forward(showMsg)
 		fmt.Fprintln(os.Stderr, "rave-mate: already running - showing its window.")
 		return nil, false, nil
