@@ -28,10 +28,11 @@ const std = @import("std");
 const d3d = @import("d3d11");
 const wire = @import("wire.zig");
 const surfsrc = @import("surfsrc.zig");
+const surfreport = @import("surfreport.zig");
 
 /// cap bounds the registry: 8 live surfaces, drop-NEWEST past that (§4.4). The reporter caps the
 /// wire array at the same number, so a drop here means the page declared more than the reporter did.
-pub const cap = 8;
+pub const cap = surfreport.cap;
 
 const HR = i32;
 const GUID = extern struct { d1: u32, d2: u16, d3: u16, d4: [8]u8 };
@@ -147,34 +148,8 @@ const iid_texture2d: GUID = .{ .d1 = 0x6F15AAF2, .d2 = 0xD208, .d3 = 0x4E89, .d4
 const CreateFactory1Fn = *const fn (*const GUID, *?*anyopaque) callconv(.winapi) HR;
 const D3D11CreateDeviceFn = *const fn (?*anyopaque, u32, ?*anyopaque, u32, ?[*]const u32, u32, u32, *?*anyopaque, ?*u32, *?*anyopaque) callconv(.winapi) HR;
 
-/// Report is one `[data-surface]` element as the page measured it: rect in DEVICE px (the reporter
-/// already multiplied by devicePixelRatio and intersected with every scroll clip), vis from the
-/// IntersectionObserver + a live layout check.
-pub const Report = struct {
-    id: []const u8,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    /// fx/fy/fw/fh = the element's FULL rect, unclipped. x/y/w/h above are what survived every
-    /// scrolling ancestor. P2 only had the clipped one and sized content to it, which squashes a
-    /// real picture; a producer frame is pinned to the FULL rect and CROPPED to the visible one
-    /// (surfsrc.planBlit).
-    fx: f32,
-    fy: f32,
-    fw: f32,
-    fh: f32,
-    vis: bool,
-    dpr: f32,
-    /// color is 0xRRGGBB from `data-surface-color`, or null = derive one from the id hash.
-    color: ?u32,
-    /// clk_ms = the presentation clock this surface is slaved to (`data-surface-clock` element's
-    /// currentTime, ms), null = free-run. clk_running = that element is playing; false means the
-    /// clock is FROZEN at clk_ms, which is what makes a pause freeze the picture rather than let
-    /// the producer run away.
-    clk_ms: ?i64 = null,
-    clk_running: bool = false,
-};
+/// Report: the page's per-surface measurement (surfreport.zig, shared with the Linux backend).
+pub const Report = surfreport.Report;
 
 const Surface = struct {
     id: []u8,
@@ -318,7 +293,7 @@ pub const Registry = struct {
             comRelease(v);
             return null;
         }
-        slot.* = .{ .id = id, .visual = v.?, .color = rep.color orelse hashColor(rep.id) };
+        slot.* = .{ .id = id, .visual = v.?, .color = rep.color orelse surfreport.hashColor(rep.id) };
         return &slot.*.?;
     }
 
@@ -634,61 +609,6 @@ pub const Registry = struct {
     }
 };
 
-/// hashColor derives a vivid, stable colour from the surface id (FNV-1a → hue, full saturation).
-/// A test surface is therefore identifiable on sight without the daemon naming a colour.
-fn hashColor(id: []const u8) u32 {
-    var h: u32 = 2166136261;
-    for (id) |b| {
-        h ^= b;
-        h *%= 16777619;
-    }
-    return hsvToRGB(@as(f32, @floatFromInt(h % 360)), 0.85, 1.0);
-}
-
-fn hsvToRGB(hdeg: f32, s: f32, v: f32) u32 {
-    const c = v * s;
-    const hp = hdeg / 60.0;
-    const x = c * (1.0 - @abs(@mod(hp, 2.0) - 1.0));
-    var rf: f32 = 0;
-    var gf: f32 = 0;
-    var bf: f32 = 0;
-    const seg: u32 = @intFromFloat(hp);
-    switch (seg) {
-        0 => {
-            rf = c;
-            gf = x;
-        },
-        1 => {
-            rf = x;
-            gf = c;
-        },
-        2 => {
-            gf = c;
-            bf = x;
-        },
-        3 => {
-            gf = x;
-            bf = c;
-        },
-        4 => {
-            rf = x;
-            bf = c;
-        },
-        else => {
-            rf = c;
-            bf = x;
-        },
-    }
-    const m = v - c;
-    const r8: u32 = @intFromFloat(@min(255.0, (rf + m) * 255.0));
-    const g8: u32 = @intFromFloat(@min(255.0, (gf + m) * 255.0));
-    const b8: u32 = @intFromFloat(@min(255.0, (bf + m) * 255.0));
-    return (r8 << 16) | (g8 << 8) | b8;
-}
-
-test "hashColor is stable and non-black" {
-    const a = hashColor("editor-preview");
-    try std.testing.expectEqual(a, hashColor("editor-preview"));
-    try std.testing.expect(a != 0);
-    try std.testing.expect(hashColor("a") != hashColor("b"));
+test {
+    _ = surfreport;
 }

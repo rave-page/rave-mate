@@ -13,6 +13,7 @@ const wire = @import("wire.zig");
 const sync = @import("sync.zig");
 const png = @import("png.zig");
 const sf = @import("surfaces.zig");
+const surfreport = @import("surfreport.zig");
 const focus = @import("focus.zig");
 const focuslog = @import("focuslog.zig");
 
@@ -1340,53 +1341,11 @@ fn msgInvoke(_: *anyopaque, _: usize, args_ptr: usize) callconv(.winapi) HResult
 // PostMessage hop, no queue, no extra frame of lag between the DOM's rect and the visual's. That
 // matters - R4 kills the whole design if the surface lags the page during a scroll or a drag.
 
-const SurfRep = struct {
-    id: []const u8 = "",
-    x: f64 = 0,
-    y: f64 = 0,
-    w: f64 = 0,
-    h: f64 = 0,
-    fx: f64 = 0, // the element's FULL rect - a producer's picture is pinned to it and cropped to x/y/w/h
-    fy: f64 = 0,
-    fw: f64 = 0,
-    fh: f64 = 0,
-    vis: bool = false,
-    dpr: f64 = 1,
-    c: []const u8 = "", // data-surface-color, "" = derive from the id hash
-    /// clk = the [data-surface-clock] element's currentTime in seconds (< 0 = no clock element).
-    /// P4: the surface presents the frame whose PTS matches this, so A/V sync is structural rather
-    /// than best-effort. clkp = that element is paused, i.e. the clock is FROZEN, not merely stale.
-    clk: f64 = -1,
-    clkp: bool = false,
-};
-const SurfWire = struct { v: []const SurfRep = &.{}, d: u32 = 0 };
-
 fn applySurfaces(sh: *Shell, arena: std.mem.Allocator, text: []const u8) void {
     const reg = sh.surfaces orelse return; // windowed hosting has no visual tree to put them in
-    const m = std.json.parseFromSliceLeaky(SurfWire, arena, text, .{ .ignore_unknown_fields = true }) catch return;
     var buf: [sf.cap]sf.Report = undefined;
-    var n: usize = 0;
-    for (m.v) |r| {
-        if (n >= buf.len) break; // the reporter caps at the same number; m.d carries the overflow
-        buf[n] = .{
-            .id = r.id,
-            .x = @floatCast(r.x),
-            .y = @floatCast(r.y),
-            .w = @floatCast(r.w),
-            .h = @floatCast(r.h),
-            .fx = @floatCast(r.fx),
-            .fy = @floatCast(r.fy),
-            .fw = @floatCast(r.fw),
-            .fh = @floatCast(r.fh),
-            .vis = r.vis,
-            .dpr = @floatCast(r.dpr),
-            .color = parseHexColor(r.c),
-            .clk_ms = if (r.clk < 0) null else @intFromFloat(r.clk * 1000.0),
-            .clk_running = !r.clkp,
-        };
-        n += 1;
-    }
-    reg.apply(buf[0..n], m.d);
+    const p = surfreport.parse(arena, text, &buf) orelse return;
+    reg.apply(buf[0..p.n], p.dropped);
     armSurfacePump(sh, reg.pump());
 }
 
@@ -1402,13 +1361,6 @@ fn armSurfacePump(sh: *Shell, live: u32) void {
         _ = KillTimer(hwnd, surf_timer_id);
         sh.surf_pump = false;
     }
-}
-
-/// parseHexColor reads "rrggbb" / "#rrggbb"; anything else = null (id-hash colour).
-fn parseHexColor(s: []const u8) ?u32 {
-    const t = if (s.len > 0 and s[0] == '#') s[1..] else s;
-    if (t.len != 6) return null;
-    return std.fmt.parseInt(u32, t, 16) catch null;
 }
 
 // ── wndproc (sizemove_windows.go behavior parity) ──
