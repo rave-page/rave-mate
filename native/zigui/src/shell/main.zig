@@ -34,6 +34,8 @@ const host = switch (builtin.os.tag) {
 test {
     _ = @import("focus.zig");
     _ = @import("focuslog.zig");
+    _ = @import("surfreport.zig");
+    _ = @import("surfgeom.zig");
     _ = host;
 }
 

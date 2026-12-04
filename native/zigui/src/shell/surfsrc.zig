@@ -31,6 +31,7 @@
 const std = @import("std");
 const d3d = @import("d3d11");
 const wire = @import("wire.zig");
+const surfgeom = @import("surfgeom.zig");
 
 /// Ring depth. 2 = present/acquire, per §4.5. Bytes are w*h*4 per slot; the producer refuses a
 /// geometry whose ring would exceed its own byte cap.
@@ -354,80 +355,11 @@ pub fn close(s: *Source) void {
     s.last_seq = 0;
 }
 
-// ── geometry: where the producer's picture lands, and what of it survives the scroll clip ──
+// Geometry (planBlit) is backend-neutral and lives in surfgeom.zig; re-exported so surfaces.zig
+// keeps saying surfsrc.planBlit.
+pub const Blit = surfgeom.Blit;
+pub const planBlit = surfgeom.planBlit;
 
-/// Blit is one CopySubresourceRegion, already clipped: the SOURCE box in producer pixels and the
-/// DESTINATION origin in back-buffer pixels.
-pub const Blit = struct {
-    sx: u32,
-    sy: u32,
-    sw: u32,
-    sh: u32,
-    dx: u32,
-    dy: u32,
-    /// covers = the copy fills the whole back buffer, so the letterbox clear can be skipped.
-    covers: bool,
-};
-
-/// planBlit maps a source picture of (sw,sh) onto the element's FULL rect (fx,fy,fw,fh) and clips it
-/// to the VISIBLE rect (vx,vy,vw,vh) - both in client device px, both reported by surfaces.js.
-///
-/// This is P2's open item closed. P2 sized the swapchain to the VISIBLE rect and painted it, which
-/// is invisible for a solid colour and WRONG for a picture: scrolling an element half out of view
-/// squashed the frame into the remaining strip. The picture is instead pinned to the FULL rect
-/// (centred, never scaled - the producer renders at the size the consumer asks for) and the part of
-/// it outside the visible rect is simply not copied. Scrolled out = CROPPED.
-pub fn planBlit(sw: i64, sh: i64, fx: i64, fy: i64, fw: i64, fh: i64, vx: i64, vy: i64, vw: i64, vh: i64) ?Blit {
-    if (sw <= 0 or sh <= 0 or vw <= 0 or vh <= 0) return null;
-    // Picture origin in client space: centred in the full rect. With the producer honouring `wants`
-    // this is exactly (fx,fy); the centring only matters for the frames between a resize and the
-    // producer's new generation, where a squash would otherwise appear.
-    const px = fx + @divFloor(fw - sw, 2);
-    const py = fy + @divFloor(fh - sh, 2);
-    // Overlap of the picture rect with the visible rect, in client space.
-    const l = @max(px, vx);
-    const t = @max(py, vy);
-    const r = @min(px + sw, vx + vw);
-    const b = @min(py + sh, vy + vh);
-    if (r <= l or b <= t) return null;
-    return .{
-        .sx = @intCast(l - px),
-        .sy = @intCast(t - py),
-        .sw = @intCast(r - l),
-        .sh = @intCast(b - t),
-        .dx = @intCast(l - vx),
-        .dy = @intCast(t - vy),
-        .covers = (r - l) == vw and (b - t) == vh,
-    };
-}
-
-test "planBlit: exact fit covers the whole back buffer" {
-    const b = planBlit(800, 600, 10, 20, 800, 600, 10, 20, 800, 600).?;
-    try std.testing.expectEqual(@as(u32, 0), b.sx);
-    try std.testing.expectEqual(@as(u32, 0), b.sy);
-    try std.testing.expectEqual(@as(u32, 800), b.sw);
-    try std.testing.expectEqual(@as(u32, 600), b.sh);
-    try std.testing.expect(b.covers);
-}
-
-test "planBlit: scrolled half out CROPS, it does not squash" {
-    // Element is 800x600 at y=0 but only its bottom 300px are inside the scroll port.
-    const b = planBlit(800, 600, 0, -300, 800, 600, 0, 0, 800, 300).?;
-    try std.testing.expectEqual(@as(u32, 300), b.sy); // source starts 300 rows down
-    try std.testing.expectEqual(@as(u32, 300), b.sh); // and only 300 rows are copied
-    try std.testing.expectEqual(@as(u32, 800), b.sw); // width UNCHANGED - no scaling anywhere
-    try std.testing.expectEqual(@as(u32, 0), b.dy);
-    try std.testing.expect(b.covers);
-}
-
-test "planBlit: smaller picture letterboxes inside the full rect" {
-    const b = planBlit(400, 200, 0, 0, 800, 600, 0, 0, 800, 600).?;
-    try std.testing.expectEqual(@as(u32, 200), b.dx); // (800-400)/2
-    try std.testing.expectEqual(@as(u32, 200), b.dy); // (600-200)/2
-    try std.testing.expect(!b.covers); // so the letterbox clear must run
-}
-
-test "planBlit: fully scrolled out yields nothing" {
-    try std.testing.expect(planBlit(800, 600, 0, -900, 800, 600, 0, 0, 800, 300) == null);
-    try std.testing.expect(planBlit(800, 600, 0, 0, 800, 600, 0, 0, 0, 0) == null);
+test {
+    _ = surfgeom;
 }
