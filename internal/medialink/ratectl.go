@@ -96,7 +96,6 @@ func (rm *RouteManager) rateGovernor(ctx context.Context, rio *routeIO, stream u
 	if (rm.headroom == nil && caps == nil) || baseKbps <= 0 {
 		return
 	}
-	assertBudgetSane(rm, stream, baseKbps)
 	t := time.NewTicker(rm.reportEvery)
 	defer t.Stop()
 	var last RateHint

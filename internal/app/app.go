@@ -1109,7 +1109,9 @@ func run(parent context.Context, serviceMode bool) error {
 					}
 				}
 				return false
-			}}
+			},
+			successor: peerMgr.Successor, // identity succession: superseded entries stop claiming a blank destination
+		}
 		mediaRoutesCtl = rr
 		debuglog.Go(log, "receive-resume", func() { runReceiveResume(ctx, rr) })
 	}

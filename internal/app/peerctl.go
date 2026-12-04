@@ -559,7 +559,46 @@ func (c *appControl) Routes() string {
 	if c.mediaCtl == nil {
 		return "media plane unavailable\n"
 	}
-	return formatRoutes(c.mediaCtl.Stats()) + c.holdsText()
+	return formatRoutes(c.mediaCtl.Stats()) + c.holdsText() + c.receiveStatesText(time.Now())
+}
+
+// receiveStatesText renders one line per remembered receive: state + reason + next try (ctl routes).
+func (c *appControl) receiveStatesText(now time.Time) string {
+	sr, ok := c.mediaRoutes.(interface{ ReceiveStates() []ReceiveState })
+	if !ok {
+		return ""
+	}
+	return formatReceiveStates(sr.ReceiveStates(), now)
+}
+
+// formatReceiveStates renders remembered-receive states (empty when none).
+func formatReceiveStates(states []ReceiveState, now time.Time) string {
+	if len(states) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("remembered receives:\n")
+	for _, s := range states {
+		line := fmt.Sprintf("  %s %s -> %q  [%s", peerShort(s.Peer), s.SourceID, s.Sender, s.State)
+		if s.Reason != "" {
+			line += ": " + s.Reason
+		}
+		line += fmt.Sprintf(", %ds]", int(now.Sub(s.Since).Seconds()))
+		if !s.NextTry.IsZero() && s.NextTry.After(now) {
+			line += fmt.Sprintf(" next try in %ds", int(s.NextTry.Sub(now).Seconds()+0.5))
+		}
+		if !s.LastSeen.IsZero() {
+			line += " lastSeen=" + s.LastSeen.Format("2006-01-02 15:04")
+		}
+		switch s.State {
+		case StatePaused:
+			line += "  (route-resume | route-forget)"
+		case StateSuperseded:
+			line += "  (route-forget removes)"
+		}
+		b.WriteString(line + "\n")
+	}
+	return b.String()
 }
 
 // holdsText renders VRAM-held receives (empty when none or unsupported).
@@ -701,7 +740,8 @@ func (c *appControl) RouteStop(peer, source string) string {
 	}
 	pid, ok := matchNodeID(list, peer)
 	if !ok {
-		return fmt.Sprintf("no active route from a peer matching %q (run `ctl routes`)", peer)
+		// No live route: a remembered entry (e.g. one stuck offering) is paused by config.
+		return c.routeIntent(peer, source, "pause")
 	}
 	all := strings.EqualFold(strings.TrimSpace(source), "all")
 	var stopped []string
@@ -715,7 +755,59 @@ func (c *appControl) RouteStop(peer, source string) string {
 		}
 	}
 	if len(stopped) == 0 {
+		if !all {
+			return c.routeIntent(peer, source, "pause")
+		}
 		return fmt.Sprintf("no matching route from %s for %q", peerShort(pid), source)
 	}
-	return fmt.Sprintf("stopped %d route(s) from %s: %s", len(stopped), peerShort(pid), strings.Join(stopped, ", "))
+	return fmt.Sprintf("stopped %d route(s) from %s: %s (remembered sources are PAUSED: destination kept, not auto-reactivated - route-resume restarts, route-forget removes)",
+		len(stopped), peerShort(pid), strings.Join(stopped, ", "))
+}
+
+// receiveIntent is the remembered-receive intent surface (rememberingReceives): stop != forget.
+type receiveIntent interface {
+	PauseRemembered(peer, sourceID string) error
+	ResumeReceive(peer, sourceID string) error
+	ForgetReceive(peer, sourceID string) error
+}
+
+// RouteResume resumes a paused remembered receive (ctl route-resume).
+func (c *appControl) RouteResume(peer, source string) string {
+	return c.routeIntent(peer, source, "resume")
+}
+
+// RouteForget removes a remembered receive: route + destination sender + entry (ctl route-forget).
+func (c *appControl) RouteForget(peer, source string) string {
+	return c.routeIntent(peer, source, "forget")
+}
+
+// routeIntent resolves (peer, source) among the remembered receives and applies op.
+func (c *appControl) routeIntent(peer, source, op string) string {
+	ri, ok := c.mediaRoutes.(receiveIntent)
+	if !ok || c.cfg == nil {
+		return "error: remembered receives unsupported by this media plane"
+	}
+	r, err := resolveRemembered(c.cfg.Features.MediaLink.RememberedReceives, peer, source)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	label := fmt.Sprintf("%s %s (%s)", peerShort(r.Peer), r.SourceID, r.Name)
+	switch op {
+	case "pause":
+		err = ri.PauseRemembered(r.Peer, r.SourceID)
+	case "resume":
+		err = ri.ResumeReceive(r.Peer, r.SourceID)
+	default:
+		err = ri.ForgetReceive(r.Peer, r.SourceID)
+	}
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	switch op {
+	case "pause":
+		return "paused " + label + ": destination kept, not auto-reactivated (route-resume restarts, route-forget removes)"
+	case "resume":
+		return "resumed " + label + ": auto-reactivates when the peer advertises it"
+	}
+	return "forgot " + label + ": route, destination sender and entry removed"
 }

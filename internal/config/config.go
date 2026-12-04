@@ -533,7 +533,8 @@ type MediaLinkFeature struct {
 	// RememberedReceives are remote peer sources the user activated: the receiver auto-reactivates
 	// each one whenever the source PC advertises it again (restart/reconnect), so a set-up of
 	// remote webcam + VRChat Spout comes back by itself. Keyed by the peer's stable NodeID + the
-	// stable source ID ("spout:<name>"). An explicit Stop removes the entry.
+	// stable source ID ("spout:<name>"). An explicit Stop PAUSES the entry (kept, destination kept, not
+	// auto-reactivated); only an explicit Forget removes it.
 	RememberedReceives []RememberedReceive `json:"rememberedReceives,omitempty"`
 }
 
@@ -541,7 +542,11 @@ type MediaLinkFeature struct {
 type RememberedReceive struct {
 	Peer     string `json:"peer"`           // remote node id (stable)
 	SourceID string `json:"sourceId"`       // stable source id ("spout:<name>")
-	Name     string `json:"name,omitempty"` // display only; also names the republish sender ("rave-mate link <Name>")
+	Name     string `json:"name,omitempty"` // display (follows the peer's advert name)
+	// Dest pins the republish destination ("rave-mate link <Dest>") at first remember, so a peer-side
+	// rename (e.g. "VRCSender1" -> "Spout2PW (VRChat): VRCSender1") keeps ONE sender in Resolume
+	// instead of opening a second. "" (pre-2026-12-04 config) = Name; pinned before Name first changes.
+	Dest string `json:"dest,omitempty"`
 	// Nominal geometry of the source (the advert's real size, NOT the coded size): lets the receiver
 	// claim its destination at start, before the first advert (VRAM_FULL_CARD_POLICY 1a). 0 = unknown.
 	W   int `json:"w,omitempty"`
@@ -552,6 +557,110 @@ type RememberedReceive struct {
 	// MaxFPS caps the frame rate the sender is asked for (MetaRate hint). Additive, no version bump.
 	MaxKbps int `json:"maxKbps,omitempty"`
 	MaxFPS  int `json:"maxFps,omitempty"`
+	// Paused: explicit stop. Route ended, entry + destination sender kept (Resolume clip stays bound),
+	// NOT auto-reactivated until resumed (explicit start / ctl route-resume). Forget is separate.
+	Paused bool `json:"paused,omitempty"`
+	// LastSeen (unix s): last time the peer link was up or the source advertised. Stamped at
+	// RememberedSeenStep granularity; 0 (pre-2026-12-04 config) = untracked, stamped on first reconcile.
+	LastSeen int64 `json:"lastSeen,omitempty"`
+	// SupersededBy: the peer's address is answered by this OTHER paired node id (reinstall / new
+	// identity, peerlink.Succession) while Peer is unreachable. Destination not claimed; cleared when
+	// Peer is seen again. Entry kept (dual-boot safe) until forgotten.
+	SupersededBy string `json:"supersededBy,omitempty"`
+}
+
+// Stale-entry policy. RememberedStaleAfter: a remembered receive whose peer has not been seen this long
+// is not pre-claimed at start (no blank Resolume sender for a gone identity); it still auto-reactivates
+// if the peer returns. 14 d keeps a weekly-set rig pre-claimed; the 2026-12-03 dead identity was 22 d.
+const (
+	RememberedStaleAfter = 14 * 24 * time.Hour
+	RememberedSeenStep   = 10 * time.Minute
+)
+
+// Stale reports whether the entry's destination must not be pre-claimed: superseded, or its peer not
+// seen for RememberedStaleAfter. Untracked (LastSeen 0) is never stale by age.
+func (r RememberedReceive) Stale(now time.Time) bool {
+	if r.SupersededBy != "" {
+		return true
+	}
+	return r.LastSeen > 0 && now.Sub(time.Unix(r.LastSeen, 0)) > RememberedStaleAfter
+}
+
+// MarkPeerSeen stamps LastSeen (RememberedSeenStep granularity) and clears SupersededBy on every entry
+// of peer. Returns true if anything changed (caller persists).
+func (m *MediaLinkFeature) MarkPeerSeen(peer string, now time.Time) bool {
+	changed := false
+	for i := range m.RememberedReceives {
+		r := &m.RememberedReceives[i]
+		if r.Peer != peer {
+			continue
+		}
+		if r.SupersededBy != "" {
+			r.SupersededBy, changed = "", true
+		}
+		if now.Sub(time.Unix(r.LastSeen, 0)) >= RememberedSeenStep {
+			r.LastSeen, changed = now.Unix(), true
+		}
+	}
+	return changed
+}
+
+// TrackUnseen stamps LastSeen=now on entries never tracked (LastSeen 0): the age clock starts at the
+// first reconcile after upgrade. Returns true if anything changed.
+func (m *MediaLinkFeature) TrackUnseen(now time.Time) bool {
+	changed := false
+	for i := range m.RememberedReceives {
+		if m.RememberedReceives[i].LastSeen == 0 {
+			m.RememberedReceives[i].LastSeen, changed = now.Unix(), true
+		}
+	}
+	return changed
+}
+
+// SetSuperseded records the successor node of every entry of peer. Returns true if it changed.
+func (m *MediaLinkFeature) SetSuperseded(peer, successor string) bool {
+	changed := false
+	for i := range m.RememberedReceives {
+		r := &m.RememberedReceives[i]
+		if r.Peer == peer && r.SupersededBy != successor {
+			r.SupersededBy, changed = successor, true
+		}
+	}
+	return changed
+}
+
+// DestName is the destination name suffix: Dest, else Name (legacy entry).
+func (r RememberedReceive) DestName() string {
+	if r.Dest != "" {
+		return r.Dest
+	}
+	return r.Name
+}
+
+// FindReceive returns the remembered receive for (peer, sourceID).
+func (m MediaLinkFeature) FindReceive(peer, sourceID string) (RememberedReceive, bool) {
+	for _, r := range m.RememberedReceives {
+		if r.Peer == peer && r.SourceID == sourceID {
+			return r, true
+		}
+	}
+	return RememberedReceive{}, false
+}
+
+// SetReceivePaused pauses/resumes a remembered receive. Returns (changed, found).
+func (m *MediaLinkFeature) SetReceivePaused(peer, sourceID string, paused bool) (changed, found bool) {
+	for i := range m.RememberedReceives {
+		r := &m.RememberedReceives[i]
+		if r.Peer != peer || r.SourceID != sourceID {
+			continue
+		}
+		if r.Paused == paused {
+			return false, true
+		}
+		r.Paused = paused
+		return true, true
+	}
+	return false, false
 }
 
 // Per-source cap bounds (match the adaptive budget floor/ceiling and a sane fps range).
@@ -610,6 +719,9 @@ func (m *MediaLinkFeature) SetRememberedGeometry(peer, sourceID, name string, w,
 		}
 		r.W, r.H, r.FPS = w, h, fps
 		if name != "" {
+			if r.Dest == "" && r.Name != "" && r.Name != name {
+				r.Dest = r.Name // pin the existing destination before the display name follows a rename
+			}
 			r.Name = name
 		}
 		return true
@@ -745,15 +857,20 @@ func (m MediaLinkFeature) ResolvedSenderMaxHeight() int {
 	return m.SenderMaxHeight
 }
 
-// RememberReceive adds (peer, sourceID) to the auto-reactivate set (idempotent). Returns true if it
-// changed the set (caller then persists).
+// RememberReceive adds (peer, sourceID) to the auto-reactivate set (idempotent); an explicit start of
+// a PAUSED entry resumes it. Returns true if it changed the set (caller then persists).
 func (m *MediaLinkFeature) RememberReceive(peer, sourceID, name string) bool {
-	for _, r := range m.RememberedReceives {
+	for i := range m.RememberedReceives {
+		r := &m.RememberedReceives[i]
 		if r.Peer == peer && r.SourceID == sourceID {
+			if r.Paused {
+				r.Paused = false
+				return true
+			}
 			return false
 		}
 	}
-	m.RememberedReceives = append(m.RememberedReceives, RememberedReceive{Peer: peer, SourceID: sourceID, Name: name})
+	m.RememberedReceives = append(m.RememberedReceives, RememberedReceive{Peer: peer, SourceID: sourceID, Name: name, Dest: name})
 	return true
 }
 

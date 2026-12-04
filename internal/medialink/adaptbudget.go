@@ -341,13 +341,42 @@ func SplitLinkCeiling(totalKbps int, pixelRates []int64) []int {
 	return out
 }
 
-// assertBudgetSane logs once (at governor start) if the model target is implausibly low for a
-// compressed video route (< 2000 kbps; any >=720p route models far above this). Catches a model
-// collapse like the fps=0 regression - an auto budget must never go this low on its own account.
-func assertBudgetSane(rm *RouteManager, stream uint16, baseKbps int) {
-	if baseKbps < 2000 {
-		rm.warnf("adaptive budget: implausibly low auto target - route inputs may be unknown (fps/geometry)",
-			map[string]any{"stream": stream, "baseKbps": baseKbps})
+// budgetCheck classifies a route's auto budget at governor start. unknown names the route inputs the
+// model had to default (fps/geometry - the 2026-11-12 fps=0 regression class). collapsed = the base sits
+// at the budget floor although the model for the KNOWN inputs is above it, with no user/link ceiling
+// to explain it. The old absolute "< 2000 kbps" test fired on every 720p30 HEVC route (model 1916 kbps,
+// inputs fully known) - incident 2026-12-03 defect 6.
+func budgetCheck(mode BitrateMode, codec Codec, w, h, fps, baseKbps, userCeil, linkCeil int) (unknown []string, collapsed bool) {
+	if NormalizeBitrateMode(string(mode)) == BitrateFixed || baseKbps <= 0 {
+		return nil, false
+	}
+	if w <= 0 || h <= 0 {
+		unknown = append(unknown, "geometry")
+	}
+	if fps <= 0 {
+		unknown = append(unknown, "fps")
+	}
+	model := QualityTargetKbps(CodecName(codec), "", w, h, fps, ContentUnknown)
+	bound := (userCeil > 0 && userCeil <= baseKbps) || (linkCeil > 0 && linkCeil <= baseKbps)
+	collapsed = len(unknown) == 0 && !bound && baseKbps <= budgetFloorKbps && model > budgetFloorKbps
+	return unknown, collapsed
+}
+
+// assertBudgetSane logs (once, at route start) when the auto budget ran on defaulted inputs or
+// collapsed to the floor with no reason. A legitimately low model (small / HEVC / low-fps) is silent.
+func (rm *RouteManager) assertBudgetSane(stream uint16, codec Codec, w, h, fps, baseKbps, linkCeil int) {
+	user := 0
+	if rm.budgetUserK != nil {
+		user = rm.budgetUserK()
+	}
+	unknown, collapsed := budgetCheck(BitrateMode(rm.budgetModeStr()), codec, w, h, fps, baseKbps, user, linkCeil)
+	switch {
+	case len(unknown) > 0:
+		rm.warnf("adaptive budget: route inputs unknown - quality model used defaults",
+			map[string]any{"stream": stream, "unknown": strings.Join(unknown, "+"), "baseKbps": baseKbps, "w": w, "h": h, "fps": fps})
+	case collapsed:
+		rm.warnf("adaptive budget: auto target collapsed to the floor with known inputs and no ceiling",
+			map[string]any{"stream": stream, "baseKbps": baseKbps, "w": w, "h": h, "fps": fps, "codec": CodecName(codec)})
 	}
 }
 

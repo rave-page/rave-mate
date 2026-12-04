@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The WP-3 device-preference fields are ADDITIVE: a config written before them must load unchanged
@@ -316,5 +317,103 @@ func TestAffinityStaysOff(t *testing.T) {
 	var f MediaLinkFeature
 	if f.ZeroCopyAffinity() {
 		t.Error("adapter affinity is default ON: the re-place is live-verified only between two IDENTICAL GPUs")
+	}
+}
+
+// Paused is additive: an old config (no field) loads unpaused; pause/resume round-trips; an explicit
+// re-remember resumes.
+func TestRememberedReceivePause(t *testing.T) {
+	var m MediaLinkFeature
+	if err := json.Unmarshal([]byte(`{"rememberedReceives":[{"peer":"p","sourceId":"s","name":"n","w":1280,"h":720,"fps":30}]}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := m.FindReceive("p", "s"); !ok || r.Paused {
+		t.Fatalf("legacy entry: %+v ok=%v", r, ok)
+	}
+	if ch, f := m.SetReceivePaused("p", "s", true); !ch || !f {
+		t.Fatal("pause must change")
+	}
+	if ch, _ := m.SetReceivePaused("p", "s", true); ch {
+		t.Fatal("re-pause must be a no-op")
+	}
+	if _, f := m.SetReceivePaused("x", "s", true); f {
+		t.Fatal("unknown entry must report not found")
+	}
+	b, _ := json.Marshal(m)
+	var back MediaLinkFeature
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := back.FindReceive("p", "s"); !r.Paused {
+		t.Fatal("paused must persist")
+	}
+	if !back.RememberReceive("p", "s", "n") {
+		t.Fatal("explicit remember of a paused entry must resume (change)")
+	}
+	if r, _ := back.FindReceive("p", "s"); r.Paused {
+		t.Fatal("still paused after explicit start")
+	}
+}
+
+// Stale policy table: superseded always stale; untracked (0) never by age; age > RememberedStaleAfter.
+func TestRememberedReceiveStale(t *testing.T) {
+	now := time.Unix(2_000_000_000, 0)
+	cases := []struct {
+		name string
+		r    RememberedReceive
+		want bool
+	}{
+		{"untracked legacy", RememberedReceive{}, false},
+		{"seen recently", RememberedReceive{LastSeen: now.Add(-time.Hour).Unix()}, false},
+		{"weekly rig", RememberedReceive{LastSeen: now.Add(-8 * 24 * time.Hour).Unix()}, false},
+		{"dead 22d", RememberedReceive{LastSeen: now.Add(-22 * 24 * time.Hour).Unix()}, true},
+		{"superseded", RememberedReceive{LastSeen: now.Unix(), SupersededBy: "cze9"}, true},
+	}
+	for _, c := range cases {
+		if got := c.r.Stale(now); got != c.want {
+			t.Errorf("%s: Stale=%v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestMarkPeerSeenAndSuperseded(t *testing.T) {
+	now := time.Unix(2_000_000_000, 0)
+	m := MediaLinkFeature{RememberedReceives: []RememberedReceive{
+		{Peer: "f949", SourceID: "spout:VRCSender1"}, {Peer: "cze9", SourceID: "webcam"}}}
+	if !m.TrackUnseen(now) || m.TrackUnseen(now) {
+		t.Fatal("TrackUnseen must stamp untracked entries once")
+	}
+	if !m.SetSuperseded("f949", "cze9") || m.SetSuperseded("f949", "cze9") {
+		t.Fatal("SetSuperseded must change once")
+	}
+	if m.MarkPeerSeen("cze9", now.Add(time.Minute)) {
+		t.Fatal("seen inside RememberedSeenStep must not churn the config")
+	}
+	if !m.MarkPeerSeen("cze9", now.Add(RememberedSeenStep)) {
+		t.Fatal("seen after the step must stamp")
+	}
+	if !m.MarkPeerSeen("f949", now) {
+		t.Fatal("old identity seen again must clear SupersededBy")
+	}
+	if r, _ := m.FindReceive("f949", "spout:VRCSender1"); r.SupersededBy != "" {
+		t.Fatalf("SupersededBy not cleared: %+v", r)
+	}
+}
+
+// Dest pins the destination: new entries pin at remember; a legacy entry (no Dest) pins its old Name
+// before the display name follows a peer-side rename.
+func TestRememberedDestPinnedOnRename(t *testing.T) {
+	var m MediaLinkFeature
+	m.RememberReceive("p", "s", "VRCSender1")
+	if r, _ := m.FindReceive("p", "s"); r.Dest != "VRCSender1" {
+		t.Fatalf("new entry not pinned: %+v", r)
+	}
+	legacy := MediaLinkFeature{RememberedReceives: []RememberedReceive{{Peer: "p", SourceID: "s", Name: "VRCSender1", W: 3840, H: 2160, FPS: 60}}}
+	if !legacy.SetRememberedGeometry("p", "s", "Spout2PW (VRChat): VRCSender1", 3840, 2160, 60) {
+		t.Fatal("rename must change")
+	}
+	r, _ := legacy.FindReceive("p", "s")
+	if r.Name != "Spout2PW (VRChat): VRCSender1" || r.DestName() != "VRCSender1" {
+		t.Fatalf("legacy rename: %+v", r)
 	}
 }

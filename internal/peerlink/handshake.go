@@ -50,6 +50,16 @@ var (
 	errBadSig     = errors.New("peerlink: peer signature verification failed")
 )
 
+// PeerMismatchError: an outbound dial to a KNOWN node id was answered by a hello claiming a different
+// node id (e.g. the machine was reinstalled and its address now belongs to a new identity). The
+// initiator aborts BEFORE authenticating, so the far side never registers a link (its existing link
+// to us stays untouched). Got is the UNVERIFIED claimed id - a hint only, never a trust decision.
+type PeerMismatchError struct{ Expected, Got string }
+
+func (e *PeerMismatchError) Error() string {
+	return "peerlink: dialed " + e.Expected + " but the address answered as " + e.Got
+}
+
 // doHandshake runs the AKE as the given role over c, authenticating with id and consulting
 // trust (may be nil). On success it returns a Result; for an untrusted peer SAS must still
 // be confirmed by the user before the link is used (see Manager).
@@ -100,6 +110,9 @@ func doHandshake(ctx context.Context, c Conn, r role, id *identity.Identity, tru
 		}
 		if json.Unmarshal(peerRaw, &ph) != nil || ph.T != frameHello || ph.PV != protocolVersion {
 			return nil, errProtocol
+		}
+		if expectPeerID != "" && ph.NodeID != expectPeerID {
+			return nil, &PeerMismatchError{Expected: expectPeerID, Got: ph.NodeID}
 		}
 	} else {
 		if peerRaw, err = c.Recv(ctx); err != nil {

@@ -39,3 +39,13 @@ type SourceCapper interface {
 }
 
 var _ SourceCapper = (*Manager)(nil)
+
+// DestinationControl splits stop from forget at the media plane. PauseReceive ends a route but keeps
+// its destination sender (Resolume stays bound); ReleaseDestination destroys a remembered destination
+// (forget / stale identity). Optional capability: *Manager and the media-child proxy implement it.
+type DestinationControl interface {
+	PauseReceive(session string)
+	ReleaseDestination(sender string)
+}
+
+var _ DestinationControl = (*Manager)(nil)

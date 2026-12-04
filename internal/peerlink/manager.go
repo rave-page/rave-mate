@@ -102,6 +102,10 @@ type Manager struct {
 	redial  map[string]*redialState
 	dialing map[string]bool
 	started time.Time
+	// succ: identity succession (mu). Keyed by the OLD node id whose re-dial address is now answered by
+	// another TRUSTED node that holds an authenticated live link from the same host. Bounded by the
+	// remembered-peer store (one entry per remembered id); cleared when the old id connects again.
+	succ map[string]Succession
 
 	ctx context.Context
 }
@@ -126,7 +130,58 @@ var (
 // New builds the manager. id is this node's identity; store remembers paired peers.
 func New(id *identity.Identity, store *peers.Store, log *logbus.Bus) *Manager {
 	return &Manager{id: id, store: store, log: log, conns: map[string]*connState{}, dialGates: map[string]*logbus.Gate{},
-		redial: map[string]*redialState{}, dialing: map[string]bool{}}
+		redial: map[string]*redialState{}, dialing: map[string]bool{}, succ: map[string]Succession{}}
+}
+
+// Succession records that a remembered peer's address is now answered by another paired identity.
+type Succession struct {
+	New   string    // successor node id (trusted, connected from the same host when recorded)
+	Addr  string    // the re-dial address that answered as New
+	Since time.Time // first observed
+}
+
+// Successor reports the recorded successor of a remembered node id (see Succession).
+func (m *Manager) Successor(old string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.succ[old]
+	return s.New, ok
+}
+
+// noteSuccession records old -> claimed only when claimed is a TRUSTED node with an authenticated,
+// connected link from the same host as addr: the claimed id in a mismatched hello is unverified, so
+// it is trusted only through that independent authenticated link (no trust is derived from the hello).
+func (m *Manager) noteSuccession(old, claimed, addr string) bool {
+	if claimed == "" || claimed == old || claimed == m.id.NodeID {
+		return false
+	}
+	if _, ok := m.store.TrustedKey(claimed); !ok {
+		return false
+	}
+	m.mu.Lock()
+	cs := m.conns[claimed]
+	ok := cs != nil && cs.info.Status == StatusConnected && sameHost(cs.info.Address, addr)
+	_, had := m.succ[old]
+	if ok && !had {
+		m.succ[old] = Succession{New: claimed, Addr: addr, Since: time.Now()}
+	}
+	m.mu.Unlock()
+	if ok && !had && m.log != nil {
+		m.log.Warn(logTag, "remembered peer superseded - its address is now answered by another paired node; re-dial of the old identity paused while the successor is connected",
+			map[string]any{"peer": old, "successor": claimed, "addr": addr})
+	}
+	return ok
+}
+
+// sameHost compares the host part of two "host[:port]" addresses.
+func sameHost(a, b string) bool {
+	h := func(x string) string {
+		if hh, _, err := net.SplitHostPort(x); err == nil {
+			return hh
+		}
+		return x
+	}
+	return a != "" && b != "" && h(a) == h(b)
 }
 
 // AddListener registers peer-event hooks (additive - both the Fyne UI and the studio peer
@@ -369,7 +424,10 @@ func (m *Manager) secureTunnel(ctx context.Context, conn Conn, r role, nickname,
 	res, err := doHandshake(hctx, conn, r, m.id, m.trustLookup, expectPeerID, m.controlPref)
 	cancel()
 	if err != nil {
-		m.log.Warn(logTag, "handshake failed", map[string]any{"error": err.Error(), "addr": addr})
+		var mm *PeerMismatchError
+		if !errors.As(err, &mm) { // a mismatch is reported (once) by the re-dialer, not per attempt
+			m.log.Warn(logTag, "handshake failed", map[string]any{"error": err.Error(), "addr": addr})
+		}
 		conn.Close()
 		return nil, err
 	}
@@ -412,10 +470,10 @@ func (m *Manager) secureTunnel(ctx context.Context, conn Conn, r role, nickname,
 	return res, nil
 }
 
-func (m *Manager) runHandshake(conn Conn, r role, nickname, addr, expectPeerID string) {
+func (m *Manager) runHandshake(conn Conn, r role, nickname, addr, expectPeerID string) error {
 	res, err := m.secureTunnel(m.ctx, conn, r, nickname, addr, expectPeerID)
 	if err != nil {
-		return // secureTunnel logged + closed
+		return err // secureTunnel logged + closed
 	}
 
 	cctx, ccancel := context.WithCancel(m.ctx)
@@ -446,12 +504,13 @@ func (m *Manager) runHandshake(conn Conn, r role, nickname, addr, expectPeerID s
 
 	if res.Trusted {
 		m.openConnected(cs)
-		return
+		return nil
 	}
 	// Pairing: show the SAS on both ends; wait for mutual confirmation.
 	cs.info.Status, cs.info.SAS = StatusAwaitSAS, res.SAS
 	m.fireState()
 	m.fireSAS(SASRequest{NodeID: res.PeerNodeID, Nickname: cs.info.Nickname, SAS: res.SAS})
+	return nil
 }
 
 // ConfirmSAS records the local user's verdict on a pairing code and tells the peer.
@@ -583,6 +642,7 @@ func (m *Manager) openConnected(cs *connState) {
 	m.mu.Lock()
 	cs.info.Status, cs.info.SAS = StatusConnected, ""
 	delete(m.redial, cs.res.PeerNodeID) // connected: backoff resets
+	delete(m.succ, cs.res.PeerNodeID)   // the old identity is back (dual-boot / restored): not superseded
 	m.mu.Unlock()
 	debuglog.Go(m.log, logTag, func() { cs.link.keepalive(cs.ctx) })
 	m.fireState()
@@ -636,6 +696,10 @@ func (m *Manager) redialDue(now time.Time) {
 		}
 		m.mu.Lock()
 		_, live := m.conns[p.NodeID]
+		if m.supersededLocked(p.NodeID) {
+			m.mu.Unlock()
+			continue // its address belongs to a connected successor: dialing it only hits the successor
+		}
 		st := m.redial[p.NodeID]
 		if st == nil {
 			st = &redialState{interval: redialBase, downSince: m.started}
@@ -656,6 +720,16 @@ func (m *Manager) redialDue(now time.Time) {
 			debuglog.Go(m.log, logTag, func() { m.dialKnown(peer, addrs) })
 		}
 	}
+}
+
+// supersededLocked: old has a recorded successor that is connected now (caller holds mu).
+func (m *Manager) supersededLocked(old string) bool {
+	s, ok := m.succ[old]
+	if !ok {
+		return false
+	}
+	cs := m.conns[s.New]
+	return cs != nil && cs.info.Status == StatusConnected
 }
 
 // dialCandidates is the re-dial address list: the last outbound (listener) address, else the
@@ -698,8 +772,18 @@ func (m *Manager) dialKnown(p peers.Peer, addrs []string) {
 		if err != nil {
 			continue
 		}
-		m.log.Info(logTag, "re-dialed remembered peer", map[string]any{"peer": p.NodeID, "addr": addr})
-		m.runHandshake(newWSConn(ws), roleInitiator, p.Nickname, addr, p.NodeID)
+		err = m.runHandshake(newWSConn(ws), roleInitiator, p.Nickname, addr, p.NodeID)
+		var mm *PeerMismatchError
+		if errors.As(err, &mm) {
+			if !m.noteSuccession(p.NodeID, mm.Got, addr) {
+				m.log.Debug(logTag, "re-dial answered by another identity (not a connected paired node) - aborted before auth",
+					map[string]any{"peer": p.NodeID, "addr": addr, "answeredAs": mm.Got})
+			}
+			continue
+		}
+		if err == nil {
+			m.log.Info(logTag, "re-dialed remembered peer", map[string]any{"peer": p.NodeID, "addr": addr})
+		}
 		return
 	}
 }

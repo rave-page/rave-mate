@@ -318,6 +318,20 @@ func (p *MediaRoutesProxy) StopReceive(session string) {
 	_, _ = p.h.host.Call(ctx, mStopReceive, stopReceiveReq{Session: session})
 }
 
+// PauseReceive ends a receive route in the media child but keeps its destination sender.
+func (p *MediaRoutesProxy) PauseReceive(session string) {
+	ctx, cancel := p.h.callCtx()
+	defer cancel()
+	_, _ = p.h.host.Call(ctx, mPauseReceive, stopReceiveReq{Session: session})
+}
+
+// ReleaseDestination destroys a remembered destination sender in the media child (forget / stale).
+func (p *MediaRoutesProxy) ReleaseDestination(sender string) {
+	ctx, cancel := p.h.callCtx()
+	defer cancel()
+	_, _ = p.h.host.Call(ctx, mReleaseDest, releaseDestReq{Sender: sender})
+}
+
 // Testcard drives the deterministic diagnostic source in the media child (start/stop/stats/reset).
 func (p *MediaRoutesProxy) Testcard(op string, w, h, fps int) (TestcardResult, error) {
 	ctx, cancel := p.h.callCtx()
@@ -335,6 +349,7 @@ func (p *MediaRoutesProxy) Testcard(op string, w, h, fps int) (TestcardResult, e
 
 var _ mediaroute.ReceiveControl = (*MediaRoutesProxy)(nil)
 var _ mediaroute.SourceCapper = (*MediaRoutesProxy)(nil)
+var _ mediaroute.DestinationControl = (*MediaRoutesProxy)(nil)
 
 // ── WebcamProxy: webcam.CamControl ──
 

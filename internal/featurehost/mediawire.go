@@ -130,6 +130,8 @@ const (
 	mTestcard     = "testcard"          // testcardReq → TestcardResult
 	mTransportOv  = "transportOverride" // transportOverrideReq → (ok/err)
 	mSourceCaps   = "sourceCaps"        // sourceCapsReq → (ok/err)
+	mPauseReceive = "pauseReceive"      // stopReceiveReq → (ok): end route, keep destination
+	mReleaseDest  = "releaseDest"       // releaseDestReq → (ok): destroy a remembered destination
 )
 
 // frameShotReq samples a LOCAL video-share sender's CURRENT content N times and reports whether it
@@ -184,6 +186,11 @@ type startReceiveResp struct {
 
 type stopReceiveReq struct {
 	Session string `json:"session"`
+}
+
+// releaseDestReq names the destination sender to destroy (forget / stale identity).
+type releaseDestReq struct {
+	Sender string `json:"sender"`
 }
 
 type commandReq struct {

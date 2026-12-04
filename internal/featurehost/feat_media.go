@@ -310,6 +310,20 @@ func (f *mediaFeature) Handle(_ context.Context, method string, params json.RawM
 		}
 		f.routes.StopReceive(req.Session)
 		return nil, nil
+	case mPauseReceive:
+		var req stopReceiveReq
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, err
+		}
+		f.routes.PauseReceive(req.Session)
+		return nil, nil
+	case mReleaseDest:
+		var req releaseDestReq
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, err
+		}
+		f.routes.ReleaseDestination(req.Sender)
+		return nil, nil
 	case mCommand:
 		var req commandReq
 		if err := json.Unmarshal(params, &req); err != nil {

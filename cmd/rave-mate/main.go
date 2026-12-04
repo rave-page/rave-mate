@@ -549,7 +549,7 @@ func runCtl(args []string) int {
 			"                       tc-status|tc-start|tc-stop|ablelink-status|ablelink-resync|\n"+
 			"                       pw-nodes|peers|pair <nodeID|name|host:port>|pair-confirm <nodeID> yes|no|unpair <nodeID|name>|\n"+
 			"                       media-sources|routes|route-start <peer> <source> [--transport udp|tcp|auto]|route-stop <peer> <source|all>|\n"+
-			"                       route-cap <peer> <source> [--kbps N|none] [--fps N|none]|\n"+
+			"                       route-cap <peer> <source> [--kbps N|none] [--fps N|none]|route-resume <peer> <source>|route-forget <peer> <source>|\n"+
 			"                       encoder-scan|remote-encoder-scan [NODEID]|\n"+
 			"                       frame-shot OUT.PNG [GRABS] [X,Y,W,H] SENDER...|remote-frame-shot OUT.PNG [GRABS] [X,Y,W,H] [@NODEID] SENDER...|\n"+
 			"                       testcard [start [WxH@fps]|stop|stats|reset]|remote-testcard [@NODEID] ...|\n"+
@@ -668,7 +668,18 @@ func runCtl(args []string) int {
 			return 1
 		}
 		fmt.Println(resp)
-	case "route-stop": // receiving side: stop a route by source name, or "all" (<peer> <source name|all>)
+	case "route-resume", "route-forget": // receiving side: resume a paused / forget a remembered receive (<peer> <source>)
+		if len(args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl "+args[0]+" <peer> <source name>")
+			return 2
+		}
+		resp, err := app.Send(strings.ToUpper(args[0]) + " " + args[1] + " " + strings.Join(args[2:], " "))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ctl:", err)
+			return 1
+		}
+		fmt.Println(resp)
+	case "route-stop": // receiving side: PAUSE a route by source name, or "all"; route-forget removes (<peer> <source name|all>)
 		if len(args) < 3 {
 			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl route-stop <peer> <source name|all>")
 			return 2
