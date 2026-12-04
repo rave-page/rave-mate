@@ -1,12 +1,15 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"rave.page/mate/internal/mediatools"
@@ -90,21 +93,93 @@ func fpSegmentHandler(params json.RawMessage, _ EmitFunc) (json.RawMessage, erro
 	return json.Marshal(fpComputeResult{Fingerprint: fp, DurationSeconds: dur})
 }
 
-// runFpcalc shells out to fpcalc with a 60 s timeout. Returns fingerprint + duration.
+// runFpcalc fingerprints path. Direct fpcalc first; on a non-timeout fpcalc failure it retries via
+// an ffmpeg decode to temp WAV (fpcalcViaFFmpeg) - the bundled fpcalc 1.5.1 links FFmpeg 4.4,
+// which cannot decode 32-bit-integer FLAC (exit 2 "Error decoding audio frame"); a current ffmpeg
+// can. Errors carry fpcalc's stderr tail so the caller logs WHY, not only "exit status 2".
 func runFpcalc(path string) (fingerprint string, dur float64, err error) {
+	fp, d, ferr := fpcalcFile(path)
+	if ferr == nil {
+		return fp, d, nil
+	}
+	if errors.Is(ferr, context.DeadlineExceeded) || errors.Is(ferr, errFpcalcMissing) {
+		return "", 0, ferr
+	}
+	ffbin, berr := ffmpegBin()
+	if berr != nil {
+		return "", 0, ferr
+	}
+	fp, d, xerr := fpcalcViaFFmpeg(ffbin, path)
+	if xerr != nil {
+		return "", 0, fmt.Errorf("%w; ffmpeg fallback: %v", ferr, xerr)
+	}
+	return fp, d, nil
+}
+
+var errFpcalcMissing = errors.New("fpcalc not found (install Chromaprint from Settings → Fingerprinting, or add it to PATH)")
+
+// fpcalcFile runs fpcalc on path with a 60 s timeout, capturing stderr into the error.
+func fpcalcFile(path string) (string, float64, error) {
 	bin, ok := mediatools.Resolve("fpcalc")
 	if !ok {
-		return "", 0, fmt.Errorf("fpcalc not found (install Chromaprint from Settings → Fingerprinting, or add it to PATH)")
+		return "", 0, errFpcalcMissing
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "-json", "-length", "120", path)
 	prepareCmd(cmd)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	out, eerr := cmd.Output()
 	if eerr != nil {
-		return "", 0, fmt.Errorf("fpcalc: %w", eerr)
+		if ctx.Err() != nil {
+			return "", 0, fmt.Errorf("fpcalc: %w", ctx.Err())
+		}
+		return "", 0, fpcalcError(eerr, stderr.String())
 	}
 	return parseFpcalc(out)
+}
+
+// fpcalcViaFFmpeg decodes path with ffmpeg to a temp mono 11025 Hz WAV (Chromaprint's working
+// format; full length, capped 2 h = ~160 MB, so fpcalc's duration stays the file's) and fpcalcs it.
+func fpcalcViaFFmpeg(ffbin, path string) (string, float64, error) {
+	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("ravemate-fpdec-%d-%d.wav", os.Getpid(), time.Now().UnixNano()))
+	defer func() { _ = os.Remove(tmp) }()
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffbin, "-hide_banner", "-loglevel", "error", "-y",
+		"-i", path, "-map", "0:a:0", "-t", "7200", "-ac", "1", "-ar", "11025", "-f", "wav", tmp)
+	prepareCmd(cmd)
+	if out, eerr := cmd.CombinedOutput(); eerr != nil {
+		return "", 0, fmt.Errorf("ffmpeg decode: %w: %s", eerr, stderrTail(string(out)))
+	}
+	return fpcalcFile(tmp)
+}
+
+// fpcalcError folds fpcalc's exit status + stderr tail into one error ("fpcalc: exit status 2: ERROR: ...").
+func fpcalcError(err error, stderr string) error {
+	if t := stderrTail(stderr); t != "" {
+		return fmt.Errorf("fpcalc: %w: %s", err, t)
+	}
+	return fmt.Errorf("fpcalc: %w", err)
+}
+
+// stderrTail returns the last two non-empty stderr lines joined by " | ", capped at 300 bytes.
+func stderrTail(s string) string {
+	var lines []string
+	for _, l := range strings.Split(strings.ReplaceAll(s, "\r", ""), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) > 2 {
+		lines = lines[len(lines)-2:]
+	}
+	out := strings.Join(lines, " | ")
+	if len(out) > 300 {
+		out = out[:300]
+	}
+	return out
 }
 
 // parseFpcalc parses fpcalc -json output. Kept separate so tests avoid the binary.

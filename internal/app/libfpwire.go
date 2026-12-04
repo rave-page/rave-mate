@@ -41,6 +41,7 @@ func startLibraryFingerprintSweep(ctx context.Context, workers *worker.Superviso
 		Allowed:  governor.BackgroundAllowed, // pause while a stream is live / window mid drag-resize
 		Wait:     governor.WaitWhileBusy,
 		Log:      log,
+		Failures: lib, // deterministic fpcalc failures back off (persisted), not retried every pass
 	})
 	debuglog.Go(log, "libfp-sweep", func() { sweeper.Run(ctx) })
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"rave.page/mate/internal/stream"
 )
@@ -83,15 +84,21 @@ func TestAutoLiveDriver(t *testing.T) {
 	}
 }
 
-// A failed Start stays not-live and retries on the next tick.
+// A failed Start stays not-live and retries after the backoff.
 func TestAutoLiveStartRetriesOnError(t *testing.T) {
 	fp := &fakePub{startErr: errors.New("api down")}
-	d := &autoLiveDriver{pub: fp}
+	clk := time.Unix(1_700_000_000, 0)
+	d := &autoLiveDriver{pub: fp, now: func() time.Time { return clk }}
 	d.tick(context.Background(), true, true, false, "t", "X")
 	if d.live {
 		t.Fatal("failed Start should leave driver not-live")
 	}
-	fp.startErr = nil // API recovers
+	fp.startErr = nil                                         // API recovers
+	d.tick(context.Background(), true, true, false, "t", "X") // inside backoff: no attempt
+	if d.live {
+		t.Fatal("retried inside backoff window")
+	}
+	clk = clk.Add(autoLiveBackoffBase)
 	d.tick(context.Background(), true, true, false, "t", "X")
 	if !d.live || fp.starts != 1 {
 		t.Fatalf("expected retry to start: live=%v starts=%d", d.live, fp.starts)

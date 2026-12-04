@@ -267,6 +267,10 @@ func Open(path string) (*DB, error) {
 		_ = sdb.Close()
 		return nil, fmt.Errorf("apply drops schema: %w", err)
 	}
+	if _, err := sdb.Exec(fpFailuresSchema); err != nil {
+		_ = sdb.Close()
+		return nil, fmt.Errorf("apply fingerprint-failures schema: %w", err)
+	}
 	if _, err := sdb.Exec(trackCompatSchema); err != nil {
 		_ = sdb.Close()
 		return nil, fmt.Errorf("apply track-compat schema: %w", err)

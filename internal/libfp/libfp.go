@@ -13,6 +13,8 @@ package libfp
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"regexp"
 	"sync"
 	"time"
 
@@ -25,6 +27,14 @@ type Store interface {
 	LoadAllTracks() ([]musiclib.Track, error)
 	FingerprintedHashes() (map[string]bool, error)
 	AppendChanges(events []libdb.ChangeEvent) error
+}
+
+// FailureStore persists per-file failure records so deterministic failures survive restarts
+// (*libdb.DB satisfies it). nil => in-memory only.
+type FailureStore interface {
+	FingerprintFailures() (map[string]libdb.FPFailure, error)
+	PutFingerprintFailure(f libdb.FPFailure) error
+	DeleteFingerprintFailure(path string) error
 }
 
 // Computer computes a whole-file Chromaprint for path. dur is the fpcalc-reported duration in
@@ -42,6 +52,11 @@ type Logger interface {
 const (
 	DefaultBatch    = 3
 	DefaultInterval = 20 * time.Second
+
+	// Failed-file retry backoff: base doubles per consecutive same-identity failure, capped.
+	// A changed file (size/mtime) is eligible again immediately.
+	FailBackoffBase = time.Hour
+	FailBackoffMax  = 24 * time.Hour
 )
 
 const logArea = "libfp"
@@ -54,6 +69,9 @@ type Options struct {
 	Allowed  func() bool               // idle gate (governor.BackgroundAllowed); nil => always allowed
 	Wait     func(ctx context.Context) // park while busy (governor.WaitWhileBusy); nil => no-op
 	Log      Logger
+	Failures FailureStore                                       // nil => failure records in memory only
+	Now      func() time.Time                                   // nil => time.Now (fake clock in tests)
+	Stat     func(path string) (size, mtimeNs int64, err error) // nil => os.Stat
 }
 
 // Coverage is a point-in-time snapshot of library fingerprint coverage (set each sweep pass).
@@ -61,6 +79,7 @@ type Coverage struct {
 	Total   int // real, titled + path'd, deduped tracks
 	Covered int // already have a usable local print
 	Pending int // queued to fingerprint this pass
+	Backoff int // known-failing, unchanged files skipped until their retry time
 }
 
 // Stats counts what the sweep has done this process.
@@ -79,6 +98,13 @@ type Sweeper struct {
 	allowed func() bool
 	wait    func(ctx context.Context)
 	log     Logger
+	fstore  FailureStore
+	now     func() time.Time
+	stat    func(path string) (int64, int64, error)
+
+	// fails: per-path failure records (loaded lazily from fstore). Bounded by library size.
+	fails       map[string]libdb.FPFailure
+	failsLoaded bool
 
 	// queue state - owned solely by the Run goroutine (no locking needed).
 	queue []job
@@ -100,6 +126,13 @@ func New(store Store, compute Computer, o Options) *Sweeper {
 		store: store, compute: compute,
 		batch: o.Batch, every: o.Interval,
 		enabled: o.Enabled, allowed: o.Allowed, wait: o.Wait, log: o.Log,
+		fstore: o.Failures, now: o.Now, stat: o.Stat, fails: map[string]libdb.FPFailure{},
+	}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	if s.stat == nil {
+		s.stat = osStat
 	}
 	if s.batch <= 0 {
 		s.batch = DefaultBatch
@@ -160,9 +193,11 @@ func (s *Sweeper) refill() bool {
 		s.info("reload prints failed", map[string]any{"err": err.Error()})
 		return false
 	}
+	s.loadFailures()
+	now := s.now()
 	q := s.queue[:0]
 	seen := make(map[string]bool, len(tracks))
-	total, covered := 0, 0
+	total, covered, backoff := 0, 0, 0
 	for _, t := range tracks {
 		if t.Title == "" || t.Path == "" { // can't identify or fpcalc without both
 			continue
@@ -177,15 +212,19 @@ func (s *Sweeper) refill() bool {
 			covered++
 			continue
 		}
+		if s.inBackoff(t.Path, now) {
+			backoff++
+			continue
+		}
 		q = append(q, job{hash: h, path: t.Path})
 	}
 	s.queue = q
 	s.pos = 0
-	s.setCoverage(Coverage{Total: total, Covered: covered, Pending: len(q)})
+	s.setCoverage(Coverage{Total: total, Covered: covered, Pending: len(q), Backoff: backoff})
 	if len(q) == 0 {
 		return false
 	}
-	s.info("sweep pass", map[string]any{"pending": len(q), "covered": covered, "total": total})
+	s.info("sweep pass", map[string]any{"pending": len(q), "covered": covered, "total": total, "backoff": backoff})
 	return true
 }
 
@@ -205,10 +244,15 @@ func (s *Sweeper) drain(ctx context.Context, budget int) {
 		s.pos++
 		fp, _, err := s.compute.Compute(ctx, j.path)
 		if err != nil || fp == "" {
-			s.bumpFailed()
-			if err != nil {
-				s.info("compute failed", map[string]any{"err": err.Error()})
+			if ctx.Err() != nil {
+				return // shutdown/cancel, not a file verdict
 			}
+			s.bumpFailed()
+			msg := "empty fingerprint"
+			if err != nil {
+				msg = err.Error()
+			}
+			s.recordFailure(j.path, msg)
 			continue
 		}
 		nv, _ := json.Marshal(fp)
@@ -222,6 +266,96 @@ func (s *Sweeper) drain(ctx context.Context, budget int) {
 			continue
 		}
 		s.bumpComputed()
+		s.clearFailure(j.path)
+	}
+}
+
+var hexRun = regexp.MustCompile(`[0-9a-fA-F]{8,}`)
+
+func osStat(path string) (int64, int64, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	return fi.Size(), fi.ModTime().UnixNano(), nil
+}
+
+// loadFailures pulls persisted records once; a load error retries next pass (in-memory meanwhile).
+func (s *Sweeper) loadFailures() {
+	if s.failsLoaded || s.fstore == nil {
+		return
+	}
+	m, err := s.fstore.FingerprintFailures()
+	if err != nil {
+		s.info("load failure records failed", map[string]any{"err": err.Error()})
+		return
+	}
+	for p, f := range m {
+		if _, ok := s.fails[p]; !ok {
+			s.fails[p] = f
+		}
+	}
+	s.failsLoaded = true
+}
+
+// inBackoff: path has a failure record, file unchanged (or unstat-able), retry time not reached.
+func (s *Sweeper) inBackoff(path string, now time.Time) bool {
+	f, ok := s.fails[path]
+	if !ok || !now.Before(f.NextAttempt) {
+		return false
+	}
+	size, mt, err := s.stat(path)
+	return err != nil || (size == f.Size && mt == f.MTimeNs)
+}
+
+// recordFailure updates path's failure record: attempts++ on same identity (else reset), next
+// retry = base<<(attempts-1) capped at FailBackoffMax. Logs only on a new file/identity/class, so a
+// deterministic failure is logged once, not every retry.
+func (s *Sweeper) recordFailure(path, msg string) {
+	class := hexRun.ReplaceAllString(msg, "#") // ffmpeg stderr carries per-run pointers ("@ 000002bc3c140b40")
+	if len(class) > 300 {
+		class = class[:300]
+	}
+	size, mt, serr := s.stat(path)
+	if serr != nil {
+		size, mt = -1, 0
+	}
+	now := s.now()
+	prev, had := s.fails[path]
+	same := had && prev.Size == size && prev.MTimeNs == mt
+	attempts := 1
+	if same {
+		attempts = prev.Attempts + 1
+	}
+	wait := FailBackoffMax
+	if attempts <= 16 { // 2^16 h > cap; guards the shift
+		if d := FailBackoffBase << (attempts - 1); d < FailBackoffMax {
+			wait = d
+		}
+	}
+	f := libdb.FPFailure{Path: path, Size: size, MTimeNs: mt, Class: class, Attempts: attempts,
+		LastAttempt: now, NextAttempt: now.Add(wait)}
+	s.fails[path] = f
+	if !same || prev.Class != class {
+		s.info("compute failed", map[string]any{"path": path, "err": msg, "retryIn": wait.String()})
+	}
+	if s.fstore != nil {
+		if err := s.fstore.PutFingerprintFailure(f); err != nil {
+			s.info("persist failure record failed", map[string]any{"err": err.Error()})
+		}
+	}
+}
+
+// clearFailure drops path's failure record after a successful fingerprint.
+func (s *Sweeper) clearFailure(path string) {
+	if _, ok := s.fails[path]; !ok {
+		return
+	}
+	delete(s.fails, path)
+	if s.fstore != nil {
+		if err := s.fstore.DeleteFingerprintFailure(path); err != nil {
+			s.info("clear failure record failed", map[string]any{"err": err.Error()})
+		}
 	}
 }
 

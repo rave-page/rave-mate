@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -157,8 +158,15 @@ func (s *Supervisor) runStream(ctx context.Context, typ, method string, params a
 	res, err := w.call(ctx, method, params, onProgress)
 	ms := time.Since(start).Milliseconds()
 	if err != nil {
-		// Process is likely broken - discard it; the pool will spawn a fresh one.
-		p.discard(w)
+		var he *HandlerError
+		if errors.As(err, &he) {
+			// Handler reported a job failure over a healthy protocol: keep the process. Discarding
+			// here respawned a worker exe per failed file (retry storms = spawn storms).
+			p.release(w)
+		} else {
+			// Transport/timeout failure: process is likely broken - discard; pool spawns fresh.
+			p.discard(w)
+		}
 		s.log.Warn(source, label+" failed", map[string]any{"ms": ms, "error": err.Error()})
 		return nil, err
 	}
@@ -480,11 +488,16 @@ func (w *proc) call(ctx context.Context, method string, params any, onProgress P
 			return nil, r.err
 		}
 		if !r.resp.OK {
-			return nil, fmt.Errorf("%s", r.resp.Error)
+			return nil, &HandlerError{Msg: r.resp.Error}
 		}
 		return r.resp.Result, nil
 	}
 }
+
+// HandlerError is a job failure the worker reported in a well-formed response (process healthy).
+type HandlerError struct{ Msg string }
+
+func (e *HandlerError) Error() string { return e.Msg }
 
 func (w *proc) kill() {
 	if w.cmd.Process != nil {

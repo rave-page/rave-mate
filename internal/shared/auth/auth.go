@@ -13,6 +13,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -34,6 +35,15 @@ type Exchanger interface {
 	ExchangeDesktopGrant(ctx context.Context, code string) (token, refresh string, err error)
 }
 
+// Refresher trades a refresh token for a new access + refresh pair (POST /auth/refresh, rotating).
+// Optional: an Exchanger that also implements it enables Manager.RefreshAccess.
+type Refresher interface {
+	RefreshAccessToken(ctx context.Context, refresh string) (access, newRefresh string, err error)
+}
+
+// ErrNoRefresh: no refresh capability or no refresh token held - re-sign-in required.
+var ErrNoRefresh = errors.New("auth: no refresh token - sign in again")
+
 // DataPath resolves an absolute path under the app's config dir (e.g. rave-mate's
 // config.DataPath). Used to persist the sealed token blob.
 type DataPath func(name string) (string, error)
@@ -53,6 +63,8 @@ type Manager struct {
 
 	mu       sync.Mutex
 	onChange []func(State)
+
+	refreshMu sync.Mutex // single-flight: a rotated refresh token reused revokes the session
 }
 
 // NewManager builds the auth manager. apiBase is the resolved rave.page API base; dataPath
@@ -94,6 +106,34 @@ func (m *Manager) Token() string { return m.store.token() }
 
 // Refresh returns the current refresh token (empty if signed out / none held).
 func (m *Manager) Refresh() string { return m.store.refresh() }
+
+// RefreshAccess refreshes the access token once and returns the new one. stale is the access token
+// the caller saw rejected: if another caller already rotated it, the current token is returned
+// without a second refresh (reusing a rotated refresh token revokes the token family).
+// The new pair is persisted sealed and broadcast before return.
+func (m *Manager) RefreshAccess(ctx context.Context, stale string) (string, error) {
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+	if cur := m.store.token(); cur != "" && cur != stale {
+		return cur, nil
+	}
+	r, ok := m.exch.(Refresher)
+	rt := m.store.refresh()
+	if !ok || rt == "" {
+		return "", ErrNoRefresh
+	}
+	access, next, err := r.RefreshAccessToken(ctx, rt)
+	if err != nil {
+		return "", err
+	}
+	if next == "" {
+		next = rt // non-rotating server: keep the held one
+	}
+	m.store.set(access, next)
+	m.log.Info(source, "access token refreshed", nil)
+	m.emit(State{SignedIn: true, Token: access})
+	return access, nil
+}
 
 // SignedIn reports whether an access token is held.
 func (m *Manager) SignedIn() bool { return m.store.token() != "" }
