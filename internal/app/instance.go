@@ -12,6 +12,7 @@ import (
 
 	"rave.page/mate/internal/debuglog"
 	"rave.page/mate/internal/logbus"
+	"rave.page/mate/internal/sessionenv"
 	"rave.page/mate/internal/shared/auth"
 )
 
@@ -32,6 +33,9 @@ func envOr(key, def string) string {
 // Control is the daemon-side surface the IPC server exposes to CLI clients.
 type Control interface {
 	Show()
+	// Attach opens a headless service's UI window on the caller's desktop session (Linux attach);
+	// reply "ok" | "unavailable: <why>" | "failed: <why>".
+	Attach(v sessionenv.Vars) string
 	Quit()
 	SelectTab(name string) (bool, []string) // ok, available names
 	Status() string
@@ -235,6 +239,19 @@ func handleConn(conn net.Conn, ctrl Control) {
 	case cmd == showMsg:
 		ctrl.Show()
 		fmt.Fprintln(conn, "ok")
+	case strings.HasPrefix(cmd, attachCmd+" "):
+		// Spawns a process for the caller: only for a caller of the service's own uid (peercred.go),
+		// with only allow-listed, shape-checked session vars (sessionenv).
+		if err := sameUserPeer(conn); err != nil {
+			fmt.Fprintln(conn, "refused: "+err.Error())
+			return
+		}
+		v, err := sessionenv.Decode(cmd[len(attachCmd)+1:])
+		if err != nil {
+			fmt.Fprintln(conn, "refused: "+err.Error())
+			return
+		}
+		fmt.Fprintln(conn, ctrl.Attach(v))
 	case cmd == "QUIT":
 		fmt.Fprintln(conn, "ok")
 		ctrl.Quit()

@@ -97,6 +97,7 @@ import (
 	"rave.page/mate/internal/session/sources/seratoremotesrc"
 	"rave.page/mate/internal/session/sources/seratosrc"
 	"rave.page/mate/internal/session/sources/virtualdjsrc"
+	"rave.page/mate/internal/sessionenv"
 	"rave.page/mate/internal/setfp"
 	"rave.page/mate/internal/shared/auth"
 	"rave.page/mate/internal/shared/selfupdate"
@@ -1952,32 +1953,6 @@ func run(parent context.Context, serviceMode bool) error {
 		}
 	}
 
-	if serviceMode {
-		ctl := &appControl{log: log, auth: authMgr, cfg: &cfg, mods: mods, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
-		remotectl.RegisterScreenshot(remoteCtl, ctl)  // peer-driven app/VR-View screenshot (VR works headless)
-		remotectl.RegisterVRDiag(remoteCtl, ctl)      // peer-driven VR input/binding diagnostics
-		remotectl.RegisterPerf(remoteCtl, ctl)        // peer-driven perf diagnosis (remote-perf)
-		remotectl.RegisterLogs(remoteCtl, ctl)        // peer-driven log tail (remote-logs)
-		remotectl.RegisterFrameShot(remoteCtl, ctl)   // peer-driven origin-side frame sampling (remote-frame-shot)
-		remotectl.RegisterTestcard(remoteCtl, ctl)    // peer-driven diagnostic testcard source (remote-testcard)
-		remotectl.RegisterEncoderScan(remoteCtl, ctl) // peer-driven encoder-utilization scan (remote-encoder-scan)
-		remotectl.RegisterPprof(remoteCtl, ctl)       // peer-driven pprof capture (remote-pprof-cpu/-heap, remote-goroutines)
-		remotectl.RegisterUpdater(remoteCtl, ctl)     // peer-driven self-update+relaunch (remote VR-PC update)
-		ctl.startDJSyncScheduler()
-		if ctl.autoUpdOff = autoUpdateOffReason(true); ctl.autoUpdOff == "" && runtime.GOOS == "linux" {
-			ctl.autoUpd = startAutoUpdate(ctx, log, cancel, func() string { return updateBusy(mediaCtl, pub) })
-		}
-		debuglog.Go(log, "ctl", func() { inst.serve(ctl, log) })
-		debuglog.Go(log, "update-health", func() { confirmUpdateHealth(ctx, log) })
-		if deepLink != "" {
-			authMgr.HandleDeepLink(deepLink)
-		}
-		<-ctx.Done()
-		log.Info("app", "shutting down", nil)
-		shutdown()
-		return nil
-	}
-
 	tmap := traktormap.New(log)
 	tmap.SetVersion(cfg.Features.Traktor.MappingVersion) // "" = auto (newest)
 	var ctl *appControl                                  // forward-declared so Services callbacks can reach the control
@@ -2033,6 +2008,41 @@ func run(parent context.Context, serviceMode bool) error {
 		BindDispatcher: keyBinds,
 		IDMarks:        idMarks,
 	}
+
+	if serviceMode {
+		ctl = &appControl{log: log, auth: authMgr, cfg: &cfg, mods: mods, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
+		remotectl.RegisterScreenshot(remoteCtl, ctl)  // peer-driven app/VR-View screenshot (VR works headless)
+		remotectl.RegisterVRDiag(remoteCtl, ctl)      // peer-driven VR input/binding diagnostics
+		remotectl.RegisterPerf(remoteCtl, ctl)        // peer-driven perf diagnosis (remote-perf)
+		remotectl.RegisterLogs(remoteCtl, ctl)        // peer-driven log tail (remote-logs)
+		remotectl.RegisterFrameShot(remoteCtl, ctl)   // peer-driven origin-side frame sampling (remote-frame-shot)
+		remotectl.RegisterTestcard(remoteCtl, ctl)    // peer-driven diagnostic testcard source (remote-testcard)
+		remotectl.RegisterEncoderScan(remoteCtl, ctl) // peer-driven encoder-utilization scan (remote-encoder-scan)
+		remotectl.RegisterPprof(remoteCtl, ctl)       // peer-driven pprof capture (remote-pprof-cpu/-heap, remote-goroutines)
+		remotectl.RegisterUpdater(remoteCtl, ctl)     // peer-driven self-update+relaunch (remote VR-PC update)
+		ctl.startDJSyncScheduler()
+		if attachSupported { // desktop launches open THIS service's window (attach.go); built on first ATTACH
+			ctl.attach = &uiAttach{log: log, probe: webui.ProbeAttach,
+				build: func(exe string) attachFrontend { return webui.NewAttachable(svc, exe) }}
+			debuglog.Go(log, "ui-attach", func() { ctl.attach.capability() }) // warm the probe off the boot path
+		}
+		if ctl.autoUpdOff = autoUpdateOffReason(true); ctl.autoUpdOff == "" && runtime.GOOS == "linux" {
+			ctl.autoUpd = startAutoUpdate(ctx, log, cancel, func() string { return updateBusy(mediaCtl, pub) })
+		}
+		debuglog.Go(log, "ctl", func() { inst.serve(ctl, log) })
+		debuglog.Go(log, "update-health", func() { confirmUpdateHealth(ctx, log) })
+		if deepLink != "" {
+			authMgr.HandleDeepLink(deepLink)
+		}
+		<-ctx.Done()
+		log.Info("app", "shutting down", nil)
+		if ctl.attach != nil {
+			ctl.attach.stop()
+		}
+		shutdown()
+		return nil
+	}
+
 	// Renderer seam: Fyne (default) or the Go-driven HTML/CSS webview (features.ui.renderer).
 	// Both satisfy `frontend`; only ONE is constructed (each builds a window). Coexist until parity.
 	var u frontend
@@ -2749,6 +2759,7 @@ type appControl struct {
 	cfg         *config.Config
 	mods        *module.Manager
 	ui          frontend
+	attach      *uiAttach                     // headless service only: on-demand window (Linux attach); nil otherwise
 	rec         *recorder.Recorder            // local recordings (recorded-set upload); may be nil
 	lib         *libdb.DB                     // sync ledgers (upload status); may be nil
 	syncer      *playsync.Syncer              // play-layer backend sync; may be nil
@@ -2821,6 +2832,18 @@ func (c *appControl) Show() {
 	if c.ui != nil {
 		c.ui.Show()
 	}
+}
+
+// Attach opens the headless service's window on the caller's session (attach.go).
+func (c *appControl) Attach(v sessionenv.Vars) string {
+	if c.attach == nil {
+		if c.ui != nil {
+			c.ui.Show()
+			return "ok"
+		}
+		return "unavailable: this service cannot open a window"
+	}
+	return c.attach.attach(v)
 }
 
 func (c *appControl) Quit() {
@@ -3408,8 +3431,11 @@ func (c *appControl) Status() string {
 	s := fmt.Sprintf("rave-mate %s | api=%s | signed_in=%v | features=[%s] | running=[traktor=%v studio=%v]",
 		mode, c.cfg.APIBaseURL, c.auth != nil && c.auth.SignedIn(), strings.Join(enabled, ","),
 		c.mods.IsRunning("traktor"), c.mods.IsRunning("studio"))
-	if u := c.updateStatusToken(); u != "" { // appended last: STATUS consumers match the prefix
+	if u := c.updateStatusToken(); u != "" { // STATUS consumers match the prefix; tokens append
 		s += " | build=" + version.Build + " | update=" + u
+	}
+	if c.attach != nil {
+		s += " | " + c.attach.statusToken()
 	}
 	return s
 }

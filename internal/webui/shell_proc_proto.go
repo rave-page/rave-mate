@@ -49,6 +49,9 @@ const (
 	procEvWin     = "win"     // window state changed (procWin) → daemon governor + eval gate
 	procEvGone    = "gone"    // message loop returned / window destroyed
 	procEvShotRes = "shotres" // screenshot finished (procShotRes) - the PNG is on disk, not on the wire
+	// procEvClosed: the user closed a CloseDetaches window. The child has destroyed it and waits for
+	// stop; the daemon stops the child and keeps running (Linux attach, procShell.detach).
+	procEvClosed = "closed"
 )
 
 // procShow reveals the window. Activate = user-initiated: also take foreground. Absent = false, so an
@@ -86,6 +89,10 @@ type procInit struct {
 	// Virtual runs the loopback page model instead of WebView2: no window, no cgo, scripted
 	// __rave_evalResult answers. Test transport fixture ONLY - never a production shell.
 	Virtual bool `json:"virtual"`
+	// CloseDetaches: closing the window ends the window, not hides it - the child emits
+	// procEvClosed and waits for stop (Linux attach to a headless service: no tray to return to).
+	// Absent = false = close-to-tray (Windows contract unchanged).
+	CloseDetaches bool `json:"closeDetaches,omitempty"`
 }
 
 // procDoc is one ordered-lane full-document load.

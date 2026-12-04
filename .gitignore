@@ -43,6 +43,7 @@ rave-mate-debug.log
 internal/mfenc/embedded/*.exe
 internal/senderkeeper/embedded/*.exe
 internal/webui/embedded/*.exe
+internal/webui/embedded/rave-shell
 
 # Linux build-box output (dev harness artifacts)
 contrib/linux-build/out/

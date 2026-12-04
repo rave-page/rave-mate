@@ -11,8 +11,20 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 )
+
+// zigShellExeName is the Zig window-child artifact (native/zigui zig-out/bin), shipped beside the
+// daemon exe.
+func zigShellExeName() string { return "rave-shell" + exeSuffix() }
+
+func exeSuffix() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
+}
 
 var (
 	shellStageOnce sync.Once
@@ -42,7 +54,7 @@ func stagedShellExe() (string, error) {
 			shellStageErr = err
 			return
 		}
-		dst := filepath.Join(dir, "rave-shell-"+stamp+".exe")
+		dst := filepath.Join(dir, "rave-shell-"+stamp+exeSuffix())
 		if fi, err := os.Stat(dst); err == nil && fi.Size() == int64(len(embeddedShell)) {
 			shellStagePath = dst // hash-stamped name + size match = this version is already staged
 			return
@@ -64,7 +76,7 @@ func stagedShellExe() (string, error) {
 			return
 		}
 		shellStagePath = dst
-		if old, err := filepath.Glob(filepath.Join(dir, "rave-shell-*.exe")); err == nil {
+		if old, err := filepath.Glob(filepath.Join(dir, "rave-shell-*"+exeSuffix())); err == nil {
 			for _, f := range old { // prune superseded versions; in-use ones refuse removal, which is fine
 				if f != dst {
 					_ = os.Remove(f)

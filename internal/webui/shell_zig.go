@@ -10,23 +10,10 @@ package webui
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"rave.page/mate/internal/config"
 	"rave.page/mate/internal/logbus"
 )
-
-// zigShellExeEnv overrides where the rave-shell exe is looked for (dev/test convenience).
-const zigShellExeEnv = "RAVE_MATE_SHELL_EXE"
-
-// zigShellExeName is the Zig window-child artifact (native/zigui zig-out/bin), shipped beside the
-// daemon exe.
-func zigShellExeName() string {
-	if runtime.GOOS == "windows" {
-		return "rave-shell.exe"
-	}
-	return "rave-shell"
-}
 
 // resolveZigShellExe returns the rave-shell exe path when the Zig child is selected AND present;
 // "" otherwise (in-process Go window).
