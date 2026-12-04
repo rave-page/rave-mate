@@ -11,9 +11,11 @@
 //! (gtk_init_check, window, webview, GMainLoop) - other threads reach it only via g_idle_add, which
 //! is thread-safe; the act worker drains page acts (winshell parity).
 //!
-//! Out of scope (degrade cleanly): native render surfaces (DirectComposition on Windows) - the
-//! surfaces runtime is not injected, so [data-surface] elements stay plain DOM; screenshots answer
-//! shotres with an error; streaming priority is recorded only.
+//! Native render surfaces: linsurf.zig (GtkOverlay: surface layer UNDER a transparent webview), fed
+//! by surfaces.js exactly like Windows. Screenshot / surface-shot render the composited overlay via
+//! GSK (linsurf.snapshot) to the same PNG path contract. A GTK/WebKit lacking a surface symbol
+//! degrades to the old behaviour (no surfaces runtime, [data-surface] stays DOM, shotres error).
+//! Streaming priority is recorded only.
 //!
 //! Close: closeDetaches (Linux attach) = the window is destroyed, `closed` is emitted and the child
 //! waits for the daemon's stop; otherwise close hides (close-to-tray parity, emits win{hidden}).
@@ -21,6 +23,8 @@
 const std = @import("std");
 const wire = @import("wire.zig");
 const sync = @import("sync.zig");
+const linsurf = @import("linsurf.zig");
+const surfreport = @import("surfreport.zig");
 
 // ── dlopen'ed API ────────────────────────────────────────────────────────────
 
@@ -134,12 +138,23 @@ pub fn probe() bool {
         wire.writeLine(std.fmt.bufPrint(&b, "missing: {s}", .{loadError()}) catch "missing");
         return false;
     };
-    var b: [128]u8 = undefined;
-    wire.writeLine(std.fmt.bufPrint(&b, "ok webkitgtk-6.0 {d}.{d}.{d} gtk {d}.{d}.{d}", .{
+    // Surfaces are optional: a missing surface symbol is reported, never a failed probe.
+    var sb: [200]u8 = undefined;
+    const surf = if (linsurf.loadSurf()) "surfaces=gtk-memtex" else std.fmt.bufPrint(&sb, "surfaces=off(missing {s})", .{linsurf.missingSym()}) catch "surfaces=off";
+    var b: [320]u8 = undefined;
+    wire.writeLine(std.fmt.bufPrint(&b, "ok webkitgtk-6.0 {d}.{d}.{d} gtk {d}.{d}.{d} {s}", .{
         api.webkit_get_major_version(), api.webkit_get_minor_version(), api.webkit_get_micro_version(),
         api.gtk_get_major_version(),    api.gtk_get_minor_version(),    api.gtk_get_micro_version(),
+        surf,
     }) catch "ok");
     return true;
+}
+
+/// surfacesAvailable: GTK/WebKit load AND every surface symbol resolves. main.zig injects the
+/// surfaces runtime only then, so a box without them keeps [data-surface] as plain DOM.
+pub fn surfacesAvailable() bool {
+    load() catch return false;
+    return linsurf.loadSurf();
 }
 
 // ── the window host ──────────────────────────────────────────────────────────
@@ -159,6 +174,9 @@ pub const Shell = struct {
     initial_html: []u8,
     close_detaches: bool = false,
     test_close: bool = false, // RAVE_MATE_WEBVIEW_TEST_MODE=close: close the window like a user, once
+    test_pattern: bool = false, // RAVE_MATE_WEBVIEW_TEST_MODE=pattern: test-* surfaces get the generator
+    overlay: ?*anyopaque = null, // GTK thread only; null = no surface layer (plain webview child)
+    surf: ?*linsurf.Registry = null, // GTK thread only
 
     window: ?*anyopaque = null, // GTK thread only
     webview: ?*anyopaque = null, // GTK thread only
@@ -251,7 +269,17 @@ fn gtkThread(sh: *Shell) void {
     _ = api.g_signal_connect_data(wv, "context-menu", @ptrCast(&onContextMenu), null, null, 0);
     _ = api.g_signal_connect_data(win, "close-request", @ptrCast(&onCloseRequest), null, null, 0);
     _ = api.g_signal_connect_data(win, "notify::is-active", @ptrCast(&onActiveChanged), null, null, 0);
-    api.gtk_window_set_child(win, wv);
+    if (linsurf.build(sh.gpa, wv, sh.test_pattern)) |l| {
+        api.gtk_window_set_child(win, l.overlay);
+        sh.overlay = l.overlay;
+        sh.surf = l.reg;
+    } else {
+        if (!linsurf.loadSurf()) {
+            var eb: [200]u8 = undefined;
+            wire.errLine(std.fmt.bufPrint(&eb, "rave-shell: native surfaces off - missing {s}", .{linsurf.missingSym()}) catch "rave-shell: native surfaces off");
+        }
+        api.gtk_window_set_child(win, wv);
+    }
 
     sh.window = win;
     sh.webview = wv;
@@ -290,8 +318,13 @@ pub const UiMsg = union(enum) {
     eval_js: []u8,
     resize: struct { w: i32, h: i32 },
     show: bool, // activate: user-initiated only
+    surface_test: bool,
+    shot: *ShotReq,
     quit,
 };
+
+/// ShotReq is one screenshot request; surf = crop to the surface presenting frames (w = -1 sentinel).
+pub const ShotReq = struct { rid: []u8, path: []u8, x: i32, y: i32, w: i32, h: i32, surf: bool };
 
 /// postUi hands one message to the GTK thread (g_idle_add: thread-safe, FIFO at equal priority).
 /// Pre-window / post-close frames are DROPPED - winshell parity; the daemon re-pushes on ready.
@@ -311,6 +344,7 @@ pub fn postUi(sh: *Shell, m: UiMsg) void {
 fn freeUiMsg(sh: *Shell, m: UiMsg) void {
     switch (m) {
         .doc, .eval_js => |s| sh.gpa.free(s),
+        .shot => |r| freeShot(sh, r),
         else => {},
     }
 }
@@ -329,6 +363,12 @@ fn onUiMsg(data: ?*anyopaque) callconv(.c) gboolean {
             // present = map + raise + request activation (consumes XDG_ACTIVATION_TOKEN on
             // Wayland); a background show only maps - the compositor's focus policy decides.
             if (activate) api.gtk_window_present(w) else api.gtk_widget_set_visible(w, 1);
+        },
+        .surface_test => |on| execScript(sh, if (on) "window.__sfTest&&window.__sfTest(true);" else "window.__sfTest&&window.__sfTest(false);"),
+        .shot => |r| {
+            boxed.* = .quit; // ownership moves to shotHere; the deferred free (evaluated at exit) is a no-op
+            shotHere(sh, r);
+            return 0;
         },
         .quit => {
             if (win) |w| {
@@ -396,6 +436,11 @@ fn onScriptMessage(_: ?*anyopaque, value: ?*anyopaque, _: ?*anyopaque) callconv(
         .act => |p| postAct(sh, p),
         .beat => sh.em.event("heartbeat", wire.Empty{}),
         .eval_result => |r| sh.em.event("evalres", .{ .id = r.id, .result = r.result }),
+        .surfaces => |text| if (sh.surf) |reg| {
+            // Script messages land on the GTK thread: apply inline, no hop (R4: no lag vs the DOM).
+            var buf: [surfreport.cap]surfreport.Report = undefined;
+            if (surfreport.parse(arena_state.allocator(), text, &buf)) |p| reg.apply(buf[0..p.n], p.dropped);
+        },
         .ignore => {},
     }
 }
@@ -405,7 +450,8 @@ pub const PageMsg = union(enum) {
     act: []const u8,
     beat,
     eval_result: struct { id: []const u8, result: []const u8 },
-    ignore, // surfaces report ("s") - no surfaces on Linux - or malformed
+    surfaces: []const u8, // surfaces report ("s"): the raw message, parsed by surfreport
+    ignore, // malformed / unknown
 };
 
 /// pageMsg classifies a shim message (pure; winshell msgInvoke parity).
@@ -422,6 +468,7 @@ pub fn pageMsg(arena: std.mem.Allocator, text: []const u8) PageMsg {
         if (std.mem.eql(u8, b.i, "__beat")) return .beat;
         return .{ .eval_result = .{ .id = b.i, .result = b.r } };
     }
+    if (std.mem.eql(u8, b.m, "s")) return .{ .surfaces = text };
     return .ignore;
 }
 
@@ -458,18 +505,97 @@ fn actWorker(sh: *Shell) void {
     }
 }
 
-// ── Windows-only features, degraded ──
+// ── surfaces + screenshots ──
 
-/// surfaceTest: no native surfaces on Linux - no-op.
-pub fn surfaceTest(_: *Shell, _: bool) void {}
-
-/// surfaceShot / capture: no window capture on Linux yet - answer at once so ctl never waits out.
-pub fn surfaceShot(sh: *Shell, rid: []const u8, _: []const u8) void {
-    sh.em.event("shotres", .{ .rid = rid, .err = "screenshot not supported by the Linux window child" });
+/// surfaceTest injects/removes the page's own test hole (surfaces.js __sfTest): a solid colour, or
+/// the generator's frames under RAVE_MATE_WEBVIEW_TEST_MODE=pattern.
+pub fn surfaceTest(sh: *Shell, on: bool) void {
+    postUi(sh, .{ .surface_test = on });
 }
 
-pub fn capture(sh: *Shell, rid: []const u8, _: []const u8, _: i32, _: i32, _: i32, _: i32) void {
-    sh.em.event("shotres", .{ .rid = rid, .err = "screenshot not supported by the Linux window child" });
+/// surfaceShot captures ONLY the visible rect of the surface presenting producer frames.
+pub fn surfaceShot(sh: *Shell, rid: []const u8, path: []const u8) void {
+    postShot(sh, rid, path, 0, 0, 0, 0, true);
+}
+
+/// capture: client-area screenshot (device px; w<=0||h<=0 = whole) → PNG at path. Rendered on the
+/// GTK thread, encoded + written on its own thread; pixels never cross the pipe.
+pub fn capture(sh: *Shell, rid: []const u8, path: []const u8, x: i32, y: i32, w: i32, h: i32) void {
+    postShot(sh, rid, path, x, y, w, h, false);
+}
+
+fn postShot(sh: *Shell, rid: []const u8, path: []const u8, x: i32, y: i32, w: i32, h: i32, surf: bool) void {
+    if (!sh.alive.load(.acquire)) {
+        sh.em.event("shotres", .{ .rid = rid, .err = "no window" });
+        return;
+    }
+    const r = sh.gpa.create(ShotReq) catch return;
+    const rid_c = sh.gpa.dupe(u8, rid) catch {
+        sh.gpa.destroy(r);
+        return;
+    };
+    const path_c = sh.gpa.dupe(u8, path) catch {
+        sh.gpa.free(rid_c);
+        sh.gpa.destroy(r);
+        return;
+    };
+    r.* = .{ .rid = rid_c, .path = path_c, .x = x, .y = y, .w = w, .h = h, .surf = surf };
+    postUi(sh, .{ .shot = r });
+}
+
+fn freeShot(sh: *Shell, r: *ShotReq) void {
+    sh.gpa.free(r.rid);
+    sh.gpa.free(r.path);
+    sh.gpa.destroy(r);
+}
+
+/// shotHere (GTK thread) renders the composited window, then hands the pixels to an encoder
+/// thread. Owns r.
+fn shotHere(sh: *Shell, r: *ShotReq) void {
+    const ov = sh.overlay orelse {
+        sh.em.event("shotres", .{ .rid = r.rid, .err = "screenshot needs the surface layer (GTK/WebKit symbol missing)" });
+        freeShot(sh, r);
+        return;
+    };
+    if (r.surf) {
+        const reg = sh.surf.?;
+        reg.logSources();
+        const pr = reg.producerRect() orelse {
+            sh.em.event("shotres", .{ .rid = r.rid, .err = "no surface is presenting producer frames" });
+            freeShot(sh, r);
+            return;
+        };
+        r.x = @intCast(pr[0]);
+        r.y = @intCast(pr[1]);
+        r.w = @intCast(pr[2]);
+        r.h = @intCast(pr[3]);
+    }
+    const shot = linsurf.snapshot(sh.gpa, ov) catch {
+        sh.em.event("shotres", .{ .rid = r.rid, .err = "window render failed" });
+        freeShot(sh, r);
+        return;
+    };
+    const Job = struct {
+        fn run(s: *Shell, req: *ShotReq, img: linsurf.Shot) void {
+            defer s.gpa.free(img.px);
+            defer freeShot(s, req);
+            const enc = linsurf.encodeCrop(s.gpa, img, req.x, req.y, req.w, req.h) catch |e| {
+                s.em.event("shotres", .{ .rid = req.rid, .err = if (e == error.EmptyRegion) "empty capture region" else "png encode failed" });
+                return;
+            };
+            defer s.gpa.free(enc);
+            if (linsurf.writeFile(s.gpa, req.path, enc)) |msg| {
+                s.em.event("shotres", .{ .rid = req.rid, .err = msg });
+            } else {
+                s.em.event("shotres", .{ .rid = req.rid });
+            }
+        }
+    };
+    _ = std.Thread.spawn(.{}, Job.run, .{ sh, r, shot }) catch {
+        sh.em.event("shotres", .{ .rid = r.rid, .err = "no encoder thread" });
+        sh.gpa.free(shot.px);
+        freeShot(sh, r);
+    };
 }
 
 /// setStreaming records the governor signal (no process-priority change on Linux yet).
@@ -508,7 +634,7 @@ test "pageMsg classifies shim messages" {
     const r = pageMsg(a, "{\"m\":\"r\",\"i\":\"e7\",\"r\":\"ok\"}").eval_result;
     try std.testing.expectEqualStrings("e7", r.id);
     try std.testing.expectEqualStrings("ok", r.result);
-    try std.testing.expect(pageMsg(a, "{\"m\":\"s\",\"v\":[],\"d\":0}") == .ignore);
+    try std.testing.expect(pageMsg(a, "{\"m\":\"s\",\"v\":[],\"d\":0}") == .surfaces);
     try std.testing.expect(pageMsg(a, "not json") == .ignore);
 }
 
@@ -518,4 +644,8 @@ test "Api field names are the C symbols the probe resolves" {
             std.mem.startsWith(u8, f.name, "jsc_") or std.mem.startsWith(u8, f.name, "webkit_"));
     }
     try std.testing.expectEqualStrings("libwebkitgtk-6.0.so.4", libs[libs.len - 1]);
+}
+
+test {
+    _ = linsurf;
 }

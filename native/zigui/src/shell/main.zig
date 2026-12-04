@@ -36,6 +36,8 @@ test {
     _ = @import("focuslog.zig");
     _ = @import("surfreport.zig");
     _ = @import("surfgeom.zig");
+    _ = @import("surfplan.zig");
+    _ = @import("frameslot.zig");
     _ = host;
 }
 
@@ -104,6 +106,7 @@ const Child = struct {
     sh: ?*host.Shell = null,
     stream_prio: u8 = 255, // virtual-mode dedup for SetPriorityClass
     test_close: bool = false, // test mode "close": the Linux window closes itself after ready
+    test_pattern: bool = false, // test mode "pattern": Linux test-* surfaces show the generator's frames
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -132,7 +135,10 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     var child: Child = .{ .gpa = gpa, .em = &em, .mode = mode };
-    if (init.environ_map.get("RAVE_MATE_WEBVIEW_TEST_MODE")) |m| child.test_close = std.mem.eql(u8, m, "close");
+    if (init.environ_map.get("RAVE_MATE_WEBVIEW_TEST_MODE")) |m| {
+        child.test_close = std.mem.eql(u8, m, "close");
+        child.test_pattern = std.mem.eql(u8, m, "pattern");
+    }
 
     var in_buf: [64 * 1024]u8 = undefined;
     var stdin_reader = std.Io.File.stdin().readerStreaming(init.io, &in_buf);
@@ -226,8 +232,9 @@ fn handleInit(c: *Child, arena: std.mem.Allocator, fr: Frame) !void {
         .allow_gpu = ini.allowGpu,
         .visual_hosting = std.mem.eql(u8, ini.shellHosting, "visual"),
         .data_dir = try c.gpa.dupe(u8, ini.dataDir),
-        // Linux has no native surfaces: no surfaces runtime, [data-surface] stays plain DOM.
-        .boot_js = try std.mem.concat(c.gpa, u8, if (is_windows)
+        // Linux: surfaces runtime only when GTK/WebKit carry every surface symbol; else
+        // [data-surface] stays plain DOM (the pre-surfaces behaviour).
+        .boot_js = try std.mem.concat(c.gpa, u8, if (is_windows or host.surfacesAvailable())
             &.{ binding_shim, ini.runtimeJs, "\n", surfaces_js }
         else
             &.{ binding_shim, ini.runtimeJs, "\n" }),
@@ -236,6 +243,7 @@ fn handleInit(c: *Child, arena: std.mem.Allocator, fr: Frame) !void {
     if (!is_windows) {
         sh.close_detaches = ini.closeDetaches;
         sh.test_close = c.test_close;
+        sh.test_pattern = c.test_pattern;
     }
     sh.streaming.store(ini.streaming, .seq_cst);
     try host.start(sh);
