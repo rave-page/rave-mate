@@ -88,7 +88,8 @@ func (a *uiAttach) statusToken() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	switch {
-	case !a.probed:
+	case !a.probed, !a.capOK && time.Since(a.capAt) >= attachProbeRetry:
+		// stale failure: let the next launch try ATTACH, which re-probes (WebKitGTK installed since)
 		return uiTokProbing
 	case a.capOK:
 		return uiTokAttach

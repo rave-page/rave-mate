@@ -106,6 +106,9 @@ func TestUIAttachUnavailableCachedThenRetried(t *testing.T) {
 	a.mu.Lock()
 	a.capAt = time.Now().Add(-2 * attachProbeRetry)
 	a.mu.Unlock()
+	if tok := a.statusToken(); tok != uiTokProbing {
+		t.Fatalf("stale failure must invite a re-probe, token = %q", tok)
+	}
 	if r := a.attach(sessionenv.Vars{"DISPLAY": ":0"}); r != "ok" {
 		t.Fatalf("after install: %q", r)
 	}

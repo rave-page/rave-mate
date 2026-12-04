@@ -213,6 +213,7 @@ func (s *procShell) attachCommand(exe string) func() *exec.Cmd {
 			cmd = procChildCmd()
 		} else {
 			cmd = exec.Command(exe, "feature", procFeatureName)
+			sysexec.Hide(cmd) // Linux: own process group + Pdeathsig (dies with the daemon)
 		}
 		base := cmd.Env
 		if base == nil {
