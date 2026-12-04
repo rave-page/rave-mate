@@ -1,11 +1,13 @@
 // Command rave-mate is the cross-platform native companion for rave.page. Modes:
 //
-//	rave-mate                     windowed (tray + window)
+//	rave-mate                     windowed (tray + window); Linux with the headless service
+//	                              running: opens THAT service's window instead (attach)
 //	rave-mate --service|--headless   headless daemon (no window; logs to stderr)
 //	rave-mate --takeover          windowed, displacing a running headless service
 //	rave-mate worker <type>       a job worker subprocess (spawned by the daemon)
 //	rave-mate feature <name>      a feature-host subprocess (spawned by the daemon)
 //	rave-mate install|uninstall|status   OS service management
+//	rave-mate install-desktop [--exec <path>] | uninstall-desktop   Linux launcher (.desktop + icon)
 //	rave-mate ctl <cmd>           control a running instance
 //	                             (status/logs/show/tab/quit/resize/click/tap/type/read/set/screenshot/screenshot-region/screenshot-vr)
 //
@@ -78,6 +80,8 @@ func main() {
 			os.Exit(guardian.Run(args[1]))
 		case "install", "uninstall", "status":
 			os.Exit(runServiceCmd(args[0]))
+		case "install-desktop", "uninstall-desktop":
+			os.Exit(runDesktopCmd(args[0], args[1:]))
 		case "ctl":
 			os.Exit(runCtl(args[1:]))
 		case "import":

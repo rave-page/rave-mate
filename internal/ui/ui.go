@@ -522,3 +522,6 @@ func mutedInline(text string) *widget.Label {
 	l.Wrapping = fyne.TextWrapOff
 	return l
 }
+
+// IconPNG is the 512 px brand icon (desktop-entry install on Linux).
+func IconPNG() []byte { return iconBytes }

@@ -1,0 +1,21 @@
+# System-wide launcher for infra-managed hosts (e.g. sus): install as
+#   /usr/local/share/applications/rave-mate.desktop
+# plus the icon as /usr/local/share/icons/hicolor/512x512/apps/rave-mate.png
+# (internal/ui/assets/icon.png). Exec MUST be the bare binary: with the headless
+# --service running, a launch opens the service's window (Linux attach). Adjust the
+# path to the installed binary. Per-user alternative: `rave-mate install-desktop`.
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=rave-mate
+GenericName=DJ / VJ live suite
+Comment=Open rave-mate - shows the running background service's window
+Exec=rave-mate
+TryExec=rave-mate
+Icon=rave-mate
+Terminal=false
+Categories=AudioVideo;Audio;Video;
+Keywords=dj;vj;stream;traktor;vr;
+StartupNotify=true
+StartupWMClass=rave-mate
+SingleMainWindow=true
