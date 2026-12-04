@@ -70,8 +70,9 @@ Follow-up worth doing: move ctl to a 0600 unix socket in `$XDG_RUNTIME_DIR` on L
   icon + launcher grouping. Sizes are logical px; GTK applies the monitor scale (HiDPI).
 - `allowGpu=false` (default) → `WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER` (WebView2
   `--disable-gpu` parity). No custom data dir: WebKit's default per-user session.
-- Degraded: no native surfaces (surfaces.js not injected → `[data-surface]` stays DOM); screenshot
-  / surface-shot answer `shotres{err}` at once; streaming priority recorded only; no tray.
+- Native surfaces + screenshot / surface-shot: since 2026-12-04, LINUX_SHELL_SURFACES_2026-12-04.md
+  (degrade to DOM-only + `shotres{err}` when a surface symbol is missing). Streaming priority
+  recorded only; no tray.
 
 ## Packaging
 
