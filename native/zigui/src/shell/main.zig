@@ -101,6 +101,7 @@ const Child = struct {
     lb: ?*loopback.Loopback = null,
     sh: ?*host.Shell = null,
     stream_prio: u8 = 255, // virtual-mode dedup for SetPriorityClass
+    test_close: bool = false, // test mode "close": the Linux window closes itself after ready
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -129,6 +130,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     var child: Child = .{ .gpa = gpa, .em = &em, .mode = mode };
+    if (init.environ_map.get("RAVE_MATE_WEBVIEW_TEST_MODE")) |m| child.test_close = std.mem.eql(u8, m, "close");
 
     var in_buf: [64 * 1024]u8 = undefined;
     var stdin_reader = std.Io.File.stdin().readerStreaming(init.io, &in_buf);
@@ -229,7 +231,10 @@ fn handleInit(c: *Child, arena: std.mem.Allocator, fr: Frame) !void {
             &.{ binding_shim, ini.runtimeJs, "\n" }),
         .initial_html = try c.gpa.dupe(u8, ini.initialHtml),
     };
-    if (!is_windows) sh.close_detaches = ini.closeDetaches;
+    if (!is_windows) {
+        sh.close_detaches = ini.closeDetaches;
+        sh.test_close = c.test_close;
+    }
     sh.streaming.store(ini.streaming, .seq_cst);
     try host.start(sh);
     c.sh = sh;

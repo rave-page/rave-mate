@@ -62,6 +62,7 @@ const Api = struct {
     gtk_window_set_icon_name: *const fn (?*anyopaque, [*:0]const u8) callconv(.c) void,
     gtk_window_present: *const fn (?*anyopaque) callconv(.c) void,
     gtk_window_destroy: *const fn (?*anyopaque) callconv(.c) void,
+    gtk_window_close: *const fn (?*anyopaque) callconv(.c) void,
     gtk_window_is_active: *const fn (?*anyopaque) callconv(.c) gboolean,
     gtk_widget_set_visible: *const fn (?*anyopaque, gboolean) callconv(.c) void,
 
@@ -157,6 +158,7 @@ pub const Shell = struct {
     boot_js: []u8,
     initial_html: []u8,
     close_detaches: bool = false,
+    test_close: bool = false, // RAVE_MATE_WEBVIEW_TEST_MODE=close: close the window like a user, once
 
     window: ?*anyopaque = null, // GTK thread only
     webview: ?*anyopaque = null, // GTK thread only
@@ -259,6 +261,7 @@ fn gtkThread(sh: *Shell) void {
     sh.alive.store(true, .release);
     sh.em.event("ready", .{ .hwnd = 0, .virtual = false });
     _ = api.g_timeout_add(beat_ms, onBeat, null);
+    if (sh.test_close) _ = api.g_timeout_add(1500, onTestClose, null);
     initDone(sh, true);
 
     api.g_main_loop_run(sh.loop);
@@ -365,6 +368,13 @@ fn onActiveChanged(win: ?*anyopaque, _: ?*anyopaque, _: ?*anyopaque) callconv(.c
 
 fn onContextMenu(_: ?*anyopaque, _: ?*anyopaque, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) gboolean {
     return 1; // no default context menu (WebView2 AreDefaultContextMenusEnabled=0 parity)
+}
+
+/// onTestClose: gtk_window_close emits close-request exactly like the title-bar X (test mode only).
+fn onTestClose(_: ?*anyopaque) callconv(.c) gboolean {
+    const sh = g orelse return 0;
+    if (sh.window) |w| api.gtk_window_close(w);
+    return 0;
 }
 
 fn onBeat(_: ?*anyopaque) callconv(.c) gboolean {
