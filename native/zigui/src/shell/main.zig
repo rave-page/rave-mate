@@ -7,6 +7,10 @@
 //! Opt-in from the daemon via features.ui.shellImpl="zig" (shell_zig.go); the Go child stays the
 //! default until parity soaks.
 //!
+//! Hosts: Windows = winshell.zig (Win32 + WebView2); Linux = linshell.zig (GTK 4 + WebKitGTK 6.0,
+//! dlopen'ed; `rave-shell --probe` reports whether this box can host a window). Same wire, same
+//! frames - the host module is picked at comptime.
+//!
 //! Test rig parity (shell_proc_test.go): procInit.virtual selects the loopback page model, and
 //! RAVE_MATE_WEBVIEW_TEST_MODE ∈ {deaf,crash,slow} reproduces the wedged/crashed/busy children the
 //! B5 shutdown gates run against.
@@ -20,17 +24,28 @@ const builtin = @import("builtin");
 const wire = @import("wire.zig");
 const sync = @import("sync.zig");
 const loopback = @import("loopback.zig");
-const winshell = @import("winshell.zig");
+const is_windows = builtin.os.tag == .windows;
+const host = switch (builtin.os.tag) {
+    .windows => @import("winshell.zig"),
+    .linux => @import("linshell.zig"),
+    else => @compileError("rave-shell hosts: Windows (WebView2), Linux (WebKitGTK)"),
+};
 
 test {
     _ = @import("focus.zig");
     _ = @import("focuslog.zig");
+    _ = host;
 }
 
 const max_frame_line: usize = 64 << 20;
 const default_quit_grace_ms: u32 = 1500; // childForceExitGrace
 
 extern "kernel32" fn ExitProcess(u32) callconv(.winapi) noreturn;
+
+fn exitProcess(code: u8) noreturn {
+    if (is_windows) ExitProcess(code);
+    std.c._exit(code);
+}
 extern "kernel32" fn SetPriorityClass(?*anyopaque, u32) callconv(.winapi) i32;
 extern "kernel32" fn GetCurrentProcess() callconv(.winapi) ?*anyopaque;
 
@@ -56,13 +71,16 @@ const ProcInit = struct {
     mediaSession: []const u8 = "",
     streaming: bool = false,
     virtual: bool = false,
+    closeDetaches: bool = false, // Linux attach: closing the window ends it (`closed`), not hides it
 };
 
 /// Binding shim injected BEFORE the daemon's runtimeJS: window.rave / window.__rave_evalResult
-/// post {"m":..} through the WebView2 web-message channel (the cgo child's webview bindings,
-/// re-homed). The page's scripts are the daemon's own; the shim only transports.
+/// post {"m":..} through the host's web-message channel (WebView2 postMessage; WebKitGTK script
+/// message handler "rave") - the cgo child's webview bindings, re-homed. The page's scripts are the
+/// daemon's own; the shim only transports.
+const post_fn = if (is_windows) "window.chrome.webview.postMessage" else "window.webkit.messageHandlers.rave.postMessage";
 const binding_shim =
-    "(function(){var pm=function(o){try{window.chrome.webview.postMessage(JSON.stringify(o))}catch(e){}};" ++
+    "(function(){var pm=function(o){try{" ++ post_fn ++ "(JSON.stringify(o))}catch(e){}};" ++
     "window.rave=function(p){pm({m:'a',p:''+p})};" ++
     "window.__rave_evalResult=function(i,r){pm({m:'r',i:''+i,r:(r===void 0||r===null)?'':''+r})};" ++
     "window.__ravesurf=function(v,d){pm({m:'s',v:v,d:d})};})();\n";
@@ -81,19 +99,24 @@ const Child = struct {
     inited: bool = false,
     virtual: bool = false,
     lb: ?*loopback.Loopback = null,
-    sh: ?*winshell.Shell = null,
+    sh: ?*host.Shell = null,
     stream_prio: u8 = 255, // virtual-mode dedup for SetPriorityClass
 };
 
 pub fn main(init: std.process.Init) !void {
-    if (builtin.os.tag != .windows) {
-        @compileError("rave-shell is Windows-only (WebView2)");
-    }
     const gpa = init.gpa;
+    if (!is_windows) {
+        // `rave-shell --probe`: can this box host a window (libraries + every symbol)? One stdout
+        // line, exit 0 = yes. The daemon runs it before advertising attach (webui.ProbeAttach).
+        const args = try init.minimal.args.toSlice(init.arena.allocator());
+        if (args.len > 1 and std.mem.eql(u8, args[1], "--probe")) {
+            exitProcess(if (host.probe()) 0 else 3);
+        }
+    }
     // Before any window: claim the app's taskbar identity, else Windows derives one from this
     // exe's (hash-stamped) path and the window lands in its own taskbar button instead of the
     // pinned rave-mate one.
-    winshell.setAppIdentity();
+    if (is_windows) host.setAppIdentity();
     var em = wire.Emitter.init(gpa);
     loopback.setAllocator(gpa);
 
@@ -122,7 +145,7 @@ pub fn main(init: std.process.Init) !void {
         _ = in.takeByte() catch break; // consume the delimiter
         if (line.writer.end > max_frame_line) {
             wire.errLine("rave-shell: frame too large");
-            ExitProcess(1);
+            exitProcess(1);
         }
         const trimmed = std.mem.trim(u8, line.writer.buffered(), " \t\r");
         if (trimmed.len == 0) continue;
@@ -133,7 +156,7 @@ pub fn main(init: std.process.Init) !void {
 
 fn crashSoon() void {
     sync.sleepMs(1200); // procCrashAfter: past init+ready, before the gates
-    ExitProcess(3);
+    exitProcess(3);
 }
 
 fn serveFrame(c: *Child, linev: []const u8) void {
@@ -155,7 +178,7 @@ fn serveFrame(c: *Child, linev: []const u8) void {
         }
         handleInit(c, arena, fr) catch |err| {
             c.em.respond(fr.id, @errorName(err));
-            ExitProcess(1);
+            exitProcess(1);
         };
         c.inited = true;
         c.em.respond(fr.id, null); // init OK = ready (window bring-up is async, like Start)
@@ -188,7 +211,7 @@ fn handleInit(c: *Child, arena: std.mem.Allocator, fr: Frame) !void {
         c.em.event("ready", .{ .hwnd = 0, .virtual = true });
         return;
     }
-    const sh = try c.gpa.create(winshell.Shell);
+    const sh = try c.gpa.create(host.Shell);
     sh.* = .{
         .gpa = c.gpa,
         .em = c.em,
@@ -199,11 +222,16 @@ fn handleInit(c: *Child, arena: std.mem.Allocator, fr: Frame) !void {
         .allow_gpu = ini.allowGpu,
         .visual_hosting = std.mem.eql(u8, ini.shellHosting, "visual"),
         .data_dir = try c.gpa.dupe(u8, ini.dataDir),
-        .boot_js = try std.mem.concat(c.gpa, u8, &.{ binding_shim, ini.runtimeJs, "\n", surfaces_js }),
+        // Linux has no native surfaces: no surfaces runtime, [data-surface] stays plain DOM.
+        .boot_js = try std.mem.concat(c.gpa, u8, if (is_windows)
+            &.{ binding_shim, ini.runtimeJs, "\n", surfaces_js }
+        else
+            &.{ binding_shim, ini.runtimeJs, "\n" }),
         .initial_html = try c.gpa.dupe(u8, ini.initialHtml),
     };
+    if (!is_windows) sh.close_detaches = ini.closeDetaches;
     sh.streaming.store(ini.streaming, .seq_cst);
-    try winshell.start(sh);
+    try host.start(sh);
     c.sh = sh;
 }
 
@@ -215,7 +243,7 @@ fn handleEvent(c: *Child, arena: std.mem.Allocator, event: []const u8, data: std
             lb.setHTML(d.html);
         } else if (c.sh) |sh| {
             const copy = c.gpa.dupe(u8, d.html) catch return;
-            winshell.postUi(sh, .{ .doc = copy });
+            host.postUi(sh, .{ .doc = copy });
         }
     } else if (std.mem.eql(u8, event, "eval") or std.mem.eql(u8, event, "xeval")) {
         const D = struct { seq: u64 = 0, js: []const u8 = "" };
@@ -224,7 +252,7 @@ fn handleEvent(c: *Child, arena: std.mem.Allocator, event: []const u8, data: std
             lb.eval(d.js);
         } else if (c.sh) |sh| {
             const copy = c.gpa.dupe(u8, d.js) catch return;
-            winshell.postUi(sh, .{ .eval_js = copy });
+            host.postUi(sh, .{ .eval_js = copy });
         }
     } else if (std.mem.eql(u8, event, "act")) {
         const D = struct { payload: []const u8 = "" };
@@ -232,21 +260,21 @@ fn handleEvent(c: *Child, arena: std.mem.Allocator, event: []const u8, data: std
         if (c.lb) |lb| {
             lb.post(d.payload); // inline replay (loopbackWindow.post parity)
         } else if (c.sh) |sh| {
-            winshell.postAct(sh, d.payload); // serial act worker (cgoShell.post parity)
+            host.postAct(sh, d.payload); // serial act worker (cgoShell.post parity)
         }
     } else if (std.mem.eql(u8, event, "resize")) {
         const D = struct { w: i64 = 0, h: i64 = 0 };
         const d = parse(D, arena, data) orelse return;
-        if (c.sh) |sh| winshell.postUi(sh, .{ .resize = .{ .w = @intCast(d.w), .h = @intCast(d.h) } });
+        if (c.sh) |sh| host.postUi(sh, .{ .resize = .{ .w = @intCast(d.w), .h = @intCast(d.h) } });
     } else if (std.mem.eql(u8, event, "show")) {
         // activate absent/malformed = false: only an explicit user-initiated show takes focus.
         const D = struct { activate: bool = false };
         const d = parse(D, arena, data) orelse D{};
-        if (c.sh) |sh| winshell.postUi(sh, .{ .show = d.activate });
+        if (c.sh) |sh| host.postUi(sh, .{ .show = d.activate });
     } else if (std.mem.eql(u8, event, "streaming")) {
         const D = struct { on: bool = false };
         const d = parse(D, arena, data) orelse return;
-        if (c.sh) |sh| winshell.setStreaming(sh, d.on) else applyVirtualPriority(c, d.on);
+        if (c.sh) |sh| host.setStreaming(sh, d.on) else applyVirtualPriority(c, d.on);
     } else if (std.mem.eql(u8, event, "screenshot")) {
         const D = struct { rid: []const u8 = "", path: []const u8 = "", x: i64 = 0, y: i64 = 0, w: i64 = 0, h: i64 = 0 };
         const d = parse(D, arena, data) orelse return;
@@ -255,9 +283,9 @@ fn handleEvent(c: *Child, arena: std.mem.Allocator, event: []const u8, data: std
             // rect is the CHILD's to know, so the daemon asks for the picture by intent, not by
             // geometry - which is also why it is a sentinel here and not a rect on the wire.
             if (d.w == -1) {
-                winshell.surfaceShot(sh, d.rid, d.path);
+                host.surfaceShot(sh, d.rid, d.path);
             } else {
-                winshell.capture(sh, d.rid, d.path, @intCast(d.x), @intCast(d.y), @intCast(d.w), @intCast(d.h));
+                host.capture(sh, d.rid, d.path, @intCast(d.x), @intCast(d.y), @intCast(d.w), @intCast(d.h));
             }
         } else {
             c.em.event("shotres", .{ .rid = d.rid, .err = "no window handle" });
@@ -266,7 +294,7 @@ fn handleEvent(c: *Child, arena: std.mem.Allocator, event: []const u8, data: std
         // P2 verification hook: pure command plumbing on the Go side (one bool), all view logic here.
         const D = struct { on: bool = false };
         const d = parse(D, arena, data) orelse return;
-        if (c.sh) |sh| winshell.surfaceTest(sh, d.on);
+        if (c.sh) |sh| host.surfaceTest(sh, d.on);
     } else if (std.mem.eql(u8, event, "quit")) {
         const D = struct { graceMs: i64 = 0 };
         const d = parse(D, arena, data) orelse return;
@@ -286,6 +314,7 @@ fn applyVirtualPriority(c: *Child, streaming: bool) void {
     const want: u8 = if (streaming) 1 else 0;
     if (c.stream_prio == want) return;
     c.stream_prio = want;
+    if (!is_windows) return; // test fixture only; Linux leaves the loopback child's priority alone
     _ = SetPriorityClass(GetCurrentProcess(), if (streaming) 0x4000 else 0x20);
 }
 
@@ -293,10 +322,10 @@ fn applyVirtualPriority(c: *Child, streaming: bool) void {
 /// null = stop request / stdin EOF (same teardown, default grace).
 fn shutdown(c: *Child, grace: ?u32) void {
     if (c.sh) |sh| {
-        winshell.terminate(sh, grace orelse default_quit_grace_ms);
+        host.terminate(sh, grace orelse default_quit_grace_ms);
         return; // the window thread emits gone + exits when the loop unwinds (or the backstop fires)
     }
     if (c.lb) |lb| lb.terminate();
     c.em.event("gone", wire.Empty{});
-    ExitProcess(0);
+    exitProcess(0);
 }
