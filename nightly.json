@@ -1,13 +1,13 @@
 {
   "version": "nightly-0ea515a",
-  "build": 483,
+  "build": 484,
   "commit": "0ea515a",
-  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-483-20261204-0ea515a.exe",
-  "sha256": "ccf4dfb47721ff632c058808be4c7a79bc69ab74175833782ded7a8eea0a521e",
-  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-483-20261204-0ea515a.exe",
-  "installer_sha256": "cbddd80f8e423583405a8b409488ceec00e86e1ecae824ab163946df5e8e7491",
-  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-483-20261204-0ea515a",
-  "linux_sha256": "acf83b157c952934ac51f311fc0ee29e108d298db207144650253441f6c689db",
+  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-484-20261205-0ea515a.exe",
+  "sha256": "d60af5e5b1a14b2ba86618dee7e76304380e596a1eecd188bb9e8c1fd7a07a01",
+  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-484-20261205-0ea515a.exe",
+  "installer_sha256": "36b0586e2a700cdbaf195aa27126e95a8dbadc05aa77864f85c4c19020b2f56d",
+  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-484-20261205-0ea515a",
+  "linux_sha256": "ea3a3b4b2c7e8b9f9bb7cdaa10516828573549f925be4f51d7cb39f4d127d18a",
   "assets": [
     {
       "name": "openvr_api.dll",
@@ -25,6 +25,6 @@
       "sha256": "bee3fbafcf518285939df89ac1fb672acf45d25ec6564de8b991f60eaed2f58f"
     }
   ],
-  "released": "2026-12-04T05:51:13Z",
+  "released": "2026-12-05T14:03:31Z",
   "notes": "Merge feat/linux-shell-surfaces: Linux window completes (webview default, ctl to window, surfaces + screenshot)"
 }
