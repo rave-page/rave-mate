@@ -51,7 +51,9 @@ func startLinuxTray(log *logbus.Bus, svc ui.Services, c *appControl) (stop func(
 			log.Info("tray", "quit from the tray - stopping", nil)
 			c.Quit()
 		},
-		Items: func() []tray.Item { return webui.TrayItems(svc, notify) },
+		Items: func() []tray.Item {
+			return webui.TrayItems(svc, notify, func(idx int) { c.trayEditPreset(log, notify, idx) })
+		},
 	})
 	if err != nil {
 		log.Warn("tray", "tray host unavailable", map[string]any{"error": err.Error()})
@@ -80,6 +82,19 @@ func (c *appControl) trayShow(log *logbus.Bus, notify func(title, body string)) 
 	if reply != "ok" {
 		log.Warn("tray", "open: no window", map[string]any{"reason": reply})
 		notify(i18n.T("tray.noWindow"), reply)
+	}
+}
+
+// trayEditPreset opens the window (attaching it if closed) on a Twitch preset's apply dialog.
+func (c *appControl) trayEditPreset(log *logbus.Bus, notify func(title, body string), idx int) {
+	c.trayShow(log, notify)
+	type presetUI interface{ ShowTwitchPreset(int) }
+	if c.attach != nil {
+		if p, ok := c.attach.current().(presetUI); ok {
+			p.ShowTwitchPreset(idx)
+		}
+	} else if p, ok := c.ui.(presetUI); ok {
+		p.ShowTwitchPreset(idx)
 	}
 }
 

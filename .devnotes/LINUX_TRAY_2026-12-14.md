@@ -50,3 +50,16 @@ only quit was `rave-mate ctl quit` / `systemctl --user stop`.
 - GNOME needs the AppIndicator extension (no StatusNotifierWatcher otherwise).
 - No tray on macOS (unchanged).
 - Tooltip progress (`tray.SetTooltip`, grid fix) reaches the Linux tray too.
+
+## Follow-ups same day
+
+- **Twitch preset with `{variables}`**: tray click opens the window on the Twitch tab with the
+  apply dialog (`UI.ShowTwitchPreset`) instead of applying blind. Variable-free presets still apply directly.
+- **Per-source switches**: one checkable item per local media source (`Media.LocalSources()`, webcam
+  excluded - own item). State = `features.mediaLink.disabledSources` (source ids), pushed to the
+  route plane via `MediaControl.SetDisabledSources` (child: `srcOff` event + spawn init). Disabled
+  source stays advertised with `disabled:true` + `unavailable`, offers refused, running send routes
+  ended with BYE. Global "share video" tray item dropped (Peers tab keeps it).
+- **Live-tab black holes (sus, build 491)**: linsurf set the webview background transparent
+  permanently; WebKitGTK 2.54 left unpainted regions on a page with no surface. Now opaque
+  `#0a0a0a` until a surface report arrives (`linsurf.setCanvas`). Hypothesis until verified on sus.

@@ -3399,7 +3399,7 @@
     "noWindow": "ウィンドウを開けませんでした",
     "open": "rave-mate を開く",
     "quit": "終了",
-    "shareVideo": "ビデオソースをピアと共有",
+    "source": "共有: {name}",
     "tooltip": "rave-mate - {version}",
     "twitchTitle": "Twitch タイトル",
     "update": {

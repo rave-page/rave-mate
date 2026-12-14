@@ -176,6 +176,7 @@ pub const Registry = struct {
             if (r.items[k]) |*s| place(s, rep);
         }
         if (p.order_changed) r.restack(reports, &p);
+        setCanvas(reports.len > 0);
         if ((p.full or dropped_by_page > 0) and !r.full_logged) {
             r.full_logged = true;
             var buf: [128]u8 = undefined;
@@ -355,6 +356,18 @@ fn place(s: *Surface, rep: surfreport.Report) void {
     crop(s);
 }
 
+var page: ?*anyopaque = null; // the webview above the layer
+var canvas_clear: ?bool = null;
+
+/// setCanvas makes the page canvas transparent (a surface shows through) or opaque app-black.
+fn setCanvas(clear: bool) void {
+    const wv = page orelse return;
+    if (canvas_clear == clear) return;
+    canvas_clear = clear;
+    const c: f32 = 10.0 / 255.0; // --background #0a0a0a
+    sapi.webkit_web_view_set_background_color(wv, &.{ .r = c, .g = c, .b = c, .a = if (clear) 0 else 1 });
+}
+
 var layer: ?*anyopaque = null; // the one GtkFixed (one window per child process)
 
 fn moveIn(w: *anyopaque, x: f64, y: f64) void {
@@ -399,9 +412,11 @@ pub fn build(gpa: std.mem.Allocator, webview: *anyopaque, pattern: bool) ?Layer 
     sapi.gtk_overlay_set_clip_overlay(ov, fx, 1);
     sapi.gtk_overlay_add_overlay(ov, webview);
     sapi.gtk_overlay_set_measure_overlay(ov, webview, 1);
-    // Transparent page canvas = the hole every surface shows through. surfaces.js moves the app's
-    // own background onto a full-viewport surface the moment a content surface exists.
-    sapi.webkit_web_view_set_background_color(webview, &.{ .r = 0, .g = 0, .b = 0, .a = 0 });
+    // The page canvas goes transparent only while a surface exists (setCanvas, from apply): an
+    // always-transparent webview left unpainted black holes on a page with no surface at all
+    // (WebKitGTK 2.54, Live tab, 2026-12-14).
+    page = webview;
+    setCanvas(false);
     const reg = gpa.create(Registry) catch return null;
     reg.* = Registry.init(gpa, fx, pattern);
     layer = fx;

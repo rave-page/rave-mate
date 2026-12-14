@@ -804,6 +804,7 @@ func run(parent context.Context, serviceMode bool) error {
 		RecvImpl:           func() string { return mediaLinkCfg().RecvImplPref() },
 		RouteCaps:          func(peer, src string) (int, int) { return mediaLinkCfg().SourceCaps(peer, src) }, // in-proc: daemon cfg is live
 	})
+	mediaRouter.SetDisabledSources(cfg.Features.MediaLink.DisabledSources)
 	// #44: the media plane (medialink+mediaroute+webcam) runs isolated in a memory-capped featurehost
 	// child by DEFAULT (MediaLink.Subprocess tri-state; explicit false = legacy in-proc). TCPlane +
 	// mediaClock stay daemon-side; the child mirrors the clock + bridges the negotiation bus.

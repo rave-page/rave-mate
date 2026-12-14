@@ -3399,7 +3399,7 @@
     "noWindow": "Не вдалося відкрити вікно",
     "open": "Відкрити rave-mate",
     "quit": "Вийти",
-    "shareVideo": "Ділитися відеоджерелами з пірами",
+    "source": "Ділитися: {name}",
     "tooltip": "rave-mate - {version}",
     "twitchTitle": "Заголовок Twitch",
     "update": {

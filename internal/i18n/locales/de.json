@@ -3537,7 +3537,7 @@
     "noWindow": "Fenster konnte nicht geöffnet werden",
     "open": "rave-mate öffnen",
     "quit": "Beenden",
-    "shareVideo": "Videoquellen mit Peers teilen",
+    "source": "Teilen: {name}",
     "tooltip": "rave-mate - {version}",
     "twitchTitle": "Twitch-Titel",
     "update": {

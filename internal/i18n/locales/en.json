@@ -4175,7 +4175,7 @@
     "noWindow": "Could not open the window",
     "open": "Open rave-mate",
     "quit": "Quit",
-    "shareVideo": "Share video sources with peers",
+    "source": "Share: {name}",
     "tooltip": "rave-mate - {version}",
     "twitchTitle": "Twitch title",
     "update": {

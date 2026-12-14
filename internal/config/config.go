@@ -381,9 +381,12 @@ func (r ResolumeConfig) ResolvedRESTPort() int {
 // MediaLinkFeature tunes the P4 video-route pipeline (MEDIALINK_DESIGN.md §3.2). Additive at
 // v24 - zero value keeps prior behaviour (no sender sharing, auto codec, default budget).
 type MediaLinkFeature struct {
-	ShareVideo  bool   `json:"shareVideo,omitempty"`  // advertise local Spout senders to paired instances
-	PreferCodec string `json:"preferCodec,omitempty"` // "hevc"|"h264"|"mjpeg"; "" = auto (§3.2 matrix)
-	BitrateKbps int    `json:"bitrateKbps,omitempty"` // per-route video budget; 0 = 20000
+	ShareVideo bool `json:"shareVideo,omitempty"` // advertise local Spout senders to paired instances
+	// DisabledSources are media source ids ("pw:<node>", "spout:<sender>", ...) switched off on this
+	// machine: still listed to peers (marked), offers refused, a running send route ended.
+	DisabledSources []string `json:"disabledSources,omitempty"`
+	PreferCodec     string   `json:"preferCodec,omitempty"` // "hevc"|"h264"|"mjpeg"; "" = auto (§3.2 matrix)
+	BitrateKbps     int      `json:"bitrateKbps,omitempty"` // per-route video budget; 0 = 20000
 	// BitrateMode selects how the per-route bitrate is chosen: "auto" (default; the adaptive budget
 	// picks the best-quality bitrate the systems + link sustain, with BitrateKbps as a CEILING) or
 	// "fixed" (exactly the old behaviour: BitrateKbps is the target). Empty = auto. Migration: an
@@ -921,6 +924,33 @@ func (f MediaLinkFeature) Bitrate() int {
 
 // BitrateModeString returns the raw bitrate-budget mode ("" => auto, normalized at the medialink layer).
 func (f MediaLinkFeature) BitrateModeString() string { return f.BitrateMode }
+
+// SourceDisabled reports whether source id is switched off.
+func (f MediaLinkFeature) SourceDisabled(id string) bool {
+	for _, d := range f.DisabledSources {
+		if d == id {
+			return true
+		}
+	}
+	return false
+}
+
+// SetSourceDisabled switches source id off/on (bounded: 256 ids, oldest dropped).
+func (f *MediaLinkFeature) SetSourceDisabled(id string, off bool) {
+	out := make([]string, 0, len(f.DisabledSources)+1)
+	for _, d := range f.DisabledSources {
+		if d != id {
+			out = append(out, d)
+		}
+	}
+	if off {
+		out = append(out, id)
+	}
+	if len(out) > 256 {
+		out = out[len(out)-256:]
+	}
+	f.DisabledSources = out
+}
 
 // PlayoutPreset returns the raw recv playout preset ("" => balanced, normalized at the medialink layer).
 func (f MediaLinkFeature) PlayoutPreset() string { return f.Playout }

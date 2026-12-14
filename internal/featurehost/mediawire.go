@@ -62,8 +62,14 @@ const (
 	evMediaSyncPeer = "syncPeer" // syncPeerEvent
 	evMediaCodecs   = "codecs"   // codecCaps
 	evMediaAdvert   = "advert"   // no payload - trigger a re-advertise
+	evMediaSrcOff   = "srcOff"   // disabledSources: the full set of user-disabled source ids
 	evMediaBus      = "busDown"  // busEvent: a daemon mesh-bus event forwarded to the child
 )
+
+// disabledSources replaces the set of sources switched off on this machine.
+type disabledSources struct {
+	IDs []string `json:"ids"`
+}
 
 // syncPeerEvent pins the clock-sync master ("" = measure-only / authoritative here).
 type syncPeerEvent struct {

@@ -163,6 +163,7 @@ func (f *mediaFeature) Init(params json.RawMessage, rt *Runtime) error {
 			return f.routes.SourceCaps(peer, src)
 		},
 	})
+	f.router.SetDisabledSources(in.MediaCfg.DisabledSources)
 	if len(in.Encoders) > 0 || len(in.Decoders) > 0 {
 		f.router.SetCodecCaps(withVAAPINativeEncoders(in.Encoders), in.Decoders)
 	}
@@ -270,6 +271,11 @@ func (f *mediaFeature) HandleEvent(event string, data json.RawMessage) {
 		}
 	case evMediaAdvert:
 		f.router.Advertise()
+	case evMediaSrcOff:
+		var d disabledSources
+		if json.Unmarshal(data, &d) == nil {
+			f.router.SetDisabledSources(d.IDs)
+		}
 	case evMediaBus:
 		var be busEvent
 		if json.Unmarshal(data, &be) == nil {

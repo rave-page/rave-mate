@@ -93,7 +93,13 @@ type SourceDesc struct {
 	// Unavailable: the source is registered but cannot deliver now (e.g. capture device unplugged);
 	// offers are refused with this reason. Additive: an old receiver ignores it and gets the refusal.
 	Unavailable string `json:"unavailable,omitempty"`
+	// Disabled: switched off by the user on the owning node (RouteManager.SetDisabledSources);
+	// Unavailable then carries DisabledReason. Additive.
+	Disabled bool `json:"disabled,omitempty"`
 }
+
+// DisabledReason is the Unavailable text of a source its owner switched off.
+const DisabledReason = "switched off on the sender"
 
 // SinkDesc describes a place an instance can present an incoming stream (a Spout sender name, an
 // audio output device).

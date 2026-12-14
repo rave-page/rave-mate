@@ -260,7 +260,7 @@ func (u *UI) startTray() {
 		OnQuit:         func() { u.Stop() },
 		UpdateLabel:    u.trayUpdateLabel, // state-dependent item; "" (up to date) = omitted
 		OnUpdate:       u.trayUpdateAction,
-		Items:          func() []tray.Item { return TrayItems(u.svc, u.Notify) },
+		Items:          func() []tray.Item { return TrayItems(u.svc, u.Notify, u.ShowTwitchPreset) },
 	})
 	if err != nil {
 		if u.log != nil {

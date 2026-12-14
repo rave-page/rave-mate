@@ -382,6 +382,7 @@ type RouteManager struct {
 	memTripped   bool // watchdog shed routes on an RSS breach; refuse new until recovered
 	sources      map[string]sourceReg
 	sinks        map[string]sinkReg
+	disabled     map[string]bool   // source ids the user switched off (SetDisabledSources)
 	remoteAdvert map[string]Advert // peer node id → last advert
 	pendingAns   map[string]*pendingAnswer
 	pendingOff   map[string]*pendingOffer
@@ -435,6 +436,7 @@ func New(opts Options) *RouteManager {
 		playout: opts.PlayoutPreset, recvImpl: opts.RecvImpl, routeCaps: opts.RouteCaps,
 		udp:     opts.UDP,
 		sources: map[string]sourceReg{}, sinks: map[string]sinkReg{},
+		disabled:     map[string]bool{},
 		remoteAdvert: map[string]Advert{}, pendingAns: map[string]*pendingAnswer{},
 		pendingOff: map[string]*pendingOffer{}, active: map[string]*activeRoute{},
 		proc: NewProcRuntime(),
@@ -731,7 +733,7 @@ func (rm *RouteManager) Advertise() {
 	ad := Advert{Node: rm.self,
 		Caps: &Caps{Report: true, Sync: true, Clock: true, Encoders: rm.encoders, Decoders: rm.decoders}}
 	for _, s := range rm.sources {
-		ad.Sources = append(ad.Sources, s.desc)
+		ad.Sources = append(ad.Sources, rm.effectiveLocked(s.desc))
 	}
 	for _, s := range rm.sinks {
 		ad.Sinks = append(ad.Sinks, s.desc)
@@ -748,11 +750,62 @@ func (rm *RouteManager) LocalSources() []SourceDesc {
 	rm.mu.Lock()
 	out := make([]SourceDesc, 0, len(rm.sources))
 	for _, s := range rm.sources {
-		out = append(out, s.desc)
+		out = append(out, rm.effectiveLocked(s.desc))
 	}
 	rm.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// effectiveLocked is desc as advertised: a user-disabled source is marked and unavailable. rm.mu held.
+func (rm *RouteManager) effectiveLocked(desc SourceDesc) SourceDesc {
+	if rm.disabled[desc.ID] {
+		desc.Disabled = true
+		if desc.Unavailable == "" {
+			desc.Unavailable = DisabledReason
+		}
+	}
+	return desc
+}
+
+// SetDisabledSources replaces the set of sources the user switched off (by source id; ids not
+// registered right now are remembered for when they appear). A disabled source stays advertised,
+// marked; every offer for it is refused and its running send routes are ended (BYE first, so the
+// receiver's route ends cleanly) - the capture behind it is released. Re-advertises on change.
+func (rm *RouteManager) SetDisabledSources(ids []string) {
+	next := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			next[id] = true
+		}
+	}
+	rm.mu.Lock()
+	changed := len(next) != len(rm.disabled)
+	for id := range next {
+		if !rm.disabled[id] {
+			changed = true
+		}
+	}
+	rm.disabled = next
+	var victims []*activeRoute
+	for sess, r := range rm.active {
+		if r.dir == "send" && next[r.sourceID] {
+			victims = append(victims, r)
+			delete(rm.active, sess)
+		}
+	}
+	rm.mu.Unlock()
+	for _, r := range victims {
+		rm.infof("send route ended - source switched off", map[string]any{"peer": r.peer, "source": r.sourceID})
+		if r.udp != nil {
+			r.udp.sendBye()
+		}
+		r.cancel()
+		_ = r.conn.Close()
+	}
+	if changed {
+		rm.Advertise()
+	}
 }
 
 // RemoteAdverts snapshots the last advert seen from each peer.
@@ -866,6 +919,7 @@ func (rm *RouteManager) onOffer(ev Event) {
 	}
 	rm.mu.Lock()
 	src, ok := rm.sources[off.SourceID]
+	src.desc = rm.effectiveLocked(src.desc)
 	encoders := rm.encoders
 	admit, reason := rm.admit()
 	rm.mu.Unlock()

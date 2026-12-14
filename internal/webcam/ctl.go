@@ -91,3 +91,6 @@ type Instance struct {
 
 // SenderName is the Spout sender name pattern for a device's stream.
 func SenderName(device string) string { return "rave-mate cam " + device }
+
+// SourceID is the camera's media source id on the route plane.
+const SourceID = camSourceID

@@ -35,6 +35,7 @@ func (m *tickMedia) SetCodecCaps(_, _ []string)           {}
 func (m *tickMedia) SetSyncPeer(string)                   {}
 func (m *tickMedia) Encoders() []string                   { return nil }
 func (m *tickMedia) LocalSources() []medialink.SourceDesc { return nil }
+func (m *tickMedia) SetDisabledSources([]string)          {}
 func (m *tickMedia) ProcRuntime() medialink.ProcRuntimeSnapshot {
 	return medialink.ProcRuntimeSnapshot{}
 }

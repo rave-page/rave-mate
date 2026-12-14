@@ -3399,7 +3399,7 @@
     "noWindow": "Impossible d'ouvrir la fenêtre",
     "open": "Ouvrir rave-mate",
     "quit": "Quitter",
-    "shareVideo": "Partager les sources vidéo avec les pairs",
+    "source": "Partager : {name}",
     "tooltip": "rave-mate - {version}",
     "twitchTitle": "Titre Twitch",
     "update": {

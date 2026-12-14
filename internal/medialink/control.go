@@ -18,6 +18,7 @@ type MediaControl interface {
 	SyncStats() []SyncStat
 	ClockQuality() ClockQuality
 	LocalSources() []SourceDesc       // this node's advertised media sources (ctl media-sources; read-only)
+	SetDisabledSources(ids []string)  // sources the user switched off: refused, running send routes ended
 	ProcRuntime() ProcRuntimeSnapshot // STEP-0: media-plane process GC/scheduler pauses (ctl media-perf)
 }
 

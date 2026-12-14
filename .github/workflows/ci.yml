@@ -50,7 +50,7 @@ jobs:
           curl -fsSLo "zig-dl.$EXT" "https://ziglang.org/download/${ZIG_VERSION}/${NAME}.${EXT}"
           echo "$SHA  zig-dl.$EXT" | sha256sum -c -
           mkdir -p "$HOME/zig-toolchain"
-          if [ "$EXT" = zip ]; then unzip -q "zig-dl.$EXT" -d "$HOME/zig-toolchain"; else tar -xJf "zig-dl.$EXT" -C "$HOME/zig-toolchain"; fi
+          if [ "$EXT" = zip ]; then if command -v unzip >/dev/null; then unzip -q "zig-dl.$EXT" -d "$HOME/zig-toolchain"; else (Z="$PWD/zig-dl.$EXT"; cd "$HOME/zig-toolchain" && 7z x -y -bd "$Z" >/dev/null); fi; else tar -xJf "zig-dl.$EXT" -C "$HOME/zig-toolchain"; fi
           rm -f "zig-dl.$EXT"
           DIR="$HOME/zig-toolchain/$NAME"
           if [ "$RUNNER_OS" = "Windows" ]; then DIR=$(cygpath -w "$DIR"); fi

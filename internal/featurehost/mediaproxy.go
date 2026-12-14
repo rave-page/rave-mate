@@ -227,6 +227,9 @@ func (p *MediaProxy) SetCodecCaps(enc, dec []string) {
 func (p *MediaProxy) SetSyncPeer(node string) {
 	_ = p.h.host.Send(evMediaSyncPeer, syncPeerEvent{Node: node})
 }
+func (p *MediaProxy) SetDisabledSources(ids []string) {
+	_ = p.h.host.Send(evMediaSrcOff, disabledSources{IDs: ids})
+}
 func (p *MediaProxy) Encoders() []string                   { return p.h.snap().Encoders }
 func (p *MediaProxy) LocalSources() []medialink.SourceDesc { return p.h.snap().LocalSources }
 func (p *MediaProxy) Stats() []medialink.RouteStat {
