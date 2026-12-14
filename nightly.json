@@ -1,13 +1,13 @@
 {
-  "version": "nightly-82c55b2",
-  "build": 493,
-  "commit": "82c55b2",
-  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-493-20261214-82c55b2.exe",
-  "sha256": "e94c480a86776fed8e198b2c0bb557c2110b1ef7018bf856e81cacdf8a92ff47",
-  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-493-20261214-82c55b2.exe",
-  "installer_sha256": "935a0ebd9e019f6a8b12b3da9c52ce104cf6ced4f169829dfc490aa0e7d7c9f9",
-  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-493-20261214-82c55b2",
-  "linux_sha256": "2e6b27890dc4899c70481760dff0fa06c4944997264ed614ff2a186d1b1dd02f",
+  "version": "nightly-5628d0b",
+  "build": 494,
+  "commit": "5628d0b",
+  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-494-20261214-5628d0b.exe",
+  "sha256": "fcadb16c400ef49f4fc480ff4e000145b48f2bb8dd9494480fa4a0b864b68606",
+  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-494-20261214-5628d0b.exe",
+  "installer_sha256": "1f23d67370487787c68b2eac15a4f4fd0bcdd73832ae348667546f54a8edc20f",
+  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-494-20261214-5628d0b",
+  "linux_sha256": "7b58c81b7e492f96e7851e0de49cc11693b25f8887e33b4be1659e22e91a6d37",
   "assets": [
     {
       "name": "openvr_api.dll",
@@ -25,6 +25,6 @@
       "sha256": "bee3fbafcf518285939df89ac1fb672acf45d25ec6564de8b991f60eaed2f58f"
     }
   ],
-  "released": "2026-12-14T16:39:09Z",
-  "notes": "feat(tray): Linux tray icon (Open / Quit stops the service) + contextual tray controls"
+  "released": "2026-12-14T18:43:30Z",
+  "notes": "tray: per-source switches, preset edit dialog; linux window canvas opaque without surfaces"
 }
