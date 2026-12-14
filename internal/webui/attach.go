@@ -111,7 +111,7 @@ func NewAttachable(svc ui.Services, exe string) *UI {
 }
 
 // NewWindowed builds the WINDOWED Linux webview UI: exe is its detachable window child. Closing the
-// window stops only the child (no tray on Linux - the process keeps running, "tray app, not
+// window stops only the child (the app-owned tray stays - the process keeps running, "tray app, not
 // quit-on-close"); a second launch re-attaches with its session env. main drives RunWindow.
 func NewWindowed(svc ui.Services, exe string) *UI {
 	u := newUI(svc, exe)

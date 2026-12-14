@@ -96,3 +96,19 @@ func TestOverlay(t *testing.T) {
 		t.Fatalf("Overlay leaked a non-allow-listed var: %v", got)
 	}
 }
+
+func TestFromEnviron(t *testing.T) {
+	v := FromEnviron([]string{
+		"HOME=/home/u", "WAYLAND_DISPLAY=wayland-1", "DISPLAY=:1", "XDG_ACTIVATION_TOKEN=stale",
+		"XAUTHORITY=$'/run/user/1000/x auth'", "LD_PRELOAD=/evil.so", "garbage", "XDG_RUNTIME_DIR=/run/user/1000",
+	})
+	if err := v.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(v) != 3 || v["WAYLAND_DISPLAY"] != "wayland-1" || v["DISPLAY"] != ":1" || v["XDG_RUNTIME_DIR"] != "/run/user/1000" {
+		t.Fatalf("got %v", v)
+	}
+	if FromEnviron([]string{"HOME=/home/u"}).Validate() == nil {
+		t.Fatal("no display must not validate")
+	}
+}

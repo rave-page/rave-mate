@@ -3396,9 +3396,12 @@
   },
   "tray": {
     "checkUpdates": "Rechercher des mises à jour",
+    "noWindow": "Impossible d'ouvrir la fenêtre",
     "open": "Ouvrir rave-mate",
     "quit": "Quitter",
+    "shareVideo": "Partager les sources vidéo avec les pairs",
     "tooltip": "rave-mate - {version}",
+    "twitchTitle": "Titre Twitch",
     "update": {
       "download": "Télécharger la mise à jour {version}",
       "downloading": "Téléchargement de la mise à jour… {pct}%",
@@ -3406,7 +3409,9 @@
       "restart": "Redémarrer pour terminer la mise à jour"
     },
     "updateNotifyBody": "rave-mate {version} est disponible. Cliquez pour ouvrir rave-mate et lancer le téléchargement depuis le panneau de mise à jour.",
-    "updateNotifyTitle": "Mise à jour disponible"
+    "updateNotifyTitle": "Mise à jour disponible",
+    "webcam": "Webcam",
+    "webcamDevice": "Webcam : {device}"
   },
   "twitch": {
     "addPreset": "+ Ajouter",

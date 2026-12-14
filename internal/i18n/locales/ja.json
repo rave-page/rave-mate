@@ -3396,9 +3396,12 @@
   },
   "tray": {
     "checkUpdates": "アップデートを確認",
+    "noWindow": "ウィンドウを開けませんでした",
     "open": "rave-mate を開く",
     "quit": "終了",
+    "shareVideo": "ビデオソースをピアと共有",
     "tooltip": "rave-mate - {version}",
+    "twitchTitle": "Twitch タイトル",
     "update": {
       "download": "アップデート {version} をダウンロード",
       "downloading": "アップデートをダウンロード中… {pct}%",
@@ -3406,7 +3409,9 @@
       "restart": "再起動してアップデートを完了"
     },
     "updateNotifyBody": "rave-mate {version} が利用可能です。クリックして rave-mate を開き、アップデートパネルからダウンロードを開始してください。",
-    "updateNotifyTitle": "アップデートがあります"
+    "updateNotifyTitle": "アップデートがあります",
+    "webcam": "ウェブカメラ",
+    "webcamDevice": "ウェブカメラ: {device}"
   },
   "twitch": {
     "addPreset": "+ 追加",

@@ -247,7 +247,8 @@ func (u *UI) showUpdateSettings() {
 }
 
 // startTray installs the native system-tray icon + menu (Fyne owns its own tray on the Fyne
-// renderer; this covers the webview renderer). No-op off Windows. Stop() removes the icon.
+// renderer; this covers the webview renderer). Windows only: the Linux tray outlives the window and
+// is owned by the app (app/traylinux.go; no HostExe here = no-op). Stop() removes the icon.
 func (u *UI) startTray() {
 	stop, err := tray.Start(tray.Options{
 		Tooltip:        i18n.T("tray.tooltip", i18n.A{"version": version.String()}),
@@ -259,6 +260,7 @@ func (u *UI) startTray() {
 		OnQuit:         func() { u.Stop() },
 		UpdateLabel:    u.trayUpdateLabel, // state-dependent item; "" (up to date) = omitted
 		OnUpdate:       u.trayUpdateAction,
+		Items:          func() []tray.Item { return TrayItems(u.svc, u.Notify) },
 	})
 	if err != nil {
 		if u.log != nil {

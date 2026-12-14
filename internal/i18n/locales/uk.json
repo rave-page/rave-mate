@@ -3396,9 +3396,12 @@
   },
   "tray": {
     "checkUpdates": "Перевірити оновлення",
+    "noWindow": "Не вдалося відкрити вікно",
     "open": "Відкрити rave-mate",
     "quit": "Вийти",
+    "shareVideo": "Ділитися відеоджерелами з пірами",
     "tooltip": "rave-mate - {version}",
+    "twitchTitle": "Заголовок Twitch",
     "update": {
       "download": "Завантажити оновлення {version}",
       "downloading": "Завантаження оновлення… {pct}%",
@@ -3406,7 +3409,9 @@
       "restart": "Перезапустити, щоб завершити оновлення"
     },
     "updateNotifyBody": "Доступна версія rave-mate {version}. Натисніть, щоб відкрити rave-mate і почати завантаження на панелі оновлення.",
-    "updateNotifyTitle": "Доступне оновлення"
+    "updateNotifyTitle": "Доступне оновлення",
+    "webcam": "Вебкамера",
+    "webcamDevice": "Вебкамера: {device}"
   },
   "twitch": {
     "addPreset": "+ Додати",

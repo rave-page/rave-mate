@@ -2035,8 +2035,10 @@ func run(parent context.Context, serviceMode bool) error {
 		if deepLink != "" {
 			authMgr.HandleDeepLink(deepLink)
 		}
+		stopTray := startLinuxTray(log, svc, ctl) // tray icon for the headless service (Open / controls / Quit)
 		<-ctx.Done()
 		log.Info("app", "shutting down", nil)
+		stopTray()
 		if ctl.attach != nil {
 			ctl.attach.stop()
 		}
@@ -2162,6 +2164,9 @@ func run(parent context.Context, serviceMode bool) error {
 	remotectl.RegisterUpdater(remoteCtl, ctl)     // peer-driven self-update+relaunch (remote VR-PC update)
 	ctl.startDJSyncScheduler()
 	debuglog.Go(log, "ctl", func() { inst.serve(ctl, log) })
+	if choice == uiWebviewLinux { // Fyne brings its own tray; Windows' is the window's (webui.startTray)
+		defer startLinuxTray(log, svc, ctl)()
+	}
 	if deepLink != "" {
 		authMgr.HandleDeepLink(deepLink)
 	}

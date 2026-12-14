@@ -195,3 +195,19 @@ func Overlay(base []string, v Vars) []string {
 	}
 	return out
 }
+
+// FromEnviron collects the allow-listed variables from "K=V" lines (`systemctl --user
+// show-environment`: the desktop session imports its display variables there at login). Lines the
+// manager shell-quoted ($'...') are skipped - no allow-listed value needs quoting. The one-shot
+// XDG_ACTIVATION_TOKEN is never taken from there.
+func FromEnviron(lines []string) Vars {
+	m := map[string]string{}
+	for _, kv := range lines {
+		k, val, ok := strings.Cut(strings.TrimSpace(kv), "=")
+		if ok && !strings.HasPrefix(val, "$'") {
+			m[k] = val
+		}
+	}
+	delete(m, "XDG_ACTIVATION_TOKEN")
+	return Collect(func(k string) string { return m[k] })
+}

@@ -4170,11 +4170,14 @@
   },
   "tray": {
     "checkUpdates": "Check for updates",
-    "closedBody": "Still running in the background. Open it again from the launcher; quit with: rave-mate ctl quit",
+    "closedBody": "Still running in the background. Open or quit it from the tray icon (or the launcher / rave-mate ctl quit).",
     "closedTitle": "rave-mate keeps running",
+    "noWindow": "Could not open the window",
     "open": "Open rave-mate",
     "quit": "Quit",
+    "shareVideo": "Share video sources with peers",
     "tooltip": "rave-mate - {version}",
+    "twitchTitle": "Twitch title",
     "update": {
       "download": "Download update {version}",
       "downloading": "Downloading update… {pct}%",
@@ -4182,7 +4185,9 @@
       "restart": "Restart to finish update"
     },
     "updateNotifyBody": "rave-mate {version} is available. Click to open rave-mate and start the download from the update panel.",
-    "updateNotifyTitle": "Update available"
+    "updateNotifyTitle": "Update available",
+    "webcam": "Webcam",
+    "webcamDevice": "Webcam: {device}"
   },
   "twitch": {
     "addPreset": "+ Add",

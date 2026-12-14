@@ -75,16 +75,14 @@ const (
 	ninBalloonUserClick = 0x405
 
 	mfString     = 0x0
+	mfGrayed     = 0x1
+	mfChecked    = 0x8
+	mfPopup      = 0x10
 	mfSeparator  = 0x800
 	tpmReturnCmd = 0x0100
 	tpmRightBtn  = 0x0002
 
 	idiApplication = 32512
-
-	idShow   = 1
-	idCheck  = 2
-	idQuit   = 3
-	idUpdate = 4
 )
 
 type point struct{ x, y int32 }
@@ -313,7 +311,7 @@ func (t *tray) wndProc(hwnd syscall.Handle, message uint32, wParam, lParam uintp
 		case wmRButtonUp:
 			t.showMenu()
 		case wmLButtonUp:
-			t.dispatch(idShow)
+			t.showWindow()
 		case ninBalloonUserClick:
 			t.balloonMu.Lock()
 			fn := t.liveClick
@@ -334,9 +332,6 @@ func (t *tray) wndProc(hwnd syscall.Handle, message uint32, wParam, lParam uintp
 	case wmSetTip:
 		t.applyTip()
 		return 0
-	case wmCommand:
-		t.dispatch(uint32(wParam & 0xffff))
-		return 0
 	case wmDestroy:
 		procPostQuitMessage.Call(0)
 		return 0
@@ -353,63 +348,58 @@ func (t *tray) showMenu() {
 	if menu == 0 {
 		return
 	}
-	defer procDestroyMenu.Call(menu)
-	appendItem(menu, idShow, or(t.opt.OpenLabel, "Open rave-mate"))
-	// State-dependent update item (label re-read on every open; "" = up to date → omitted).
-	if t.opt.UpdateLabel != nil && t.opt.OnUpdate != nil {
-		if l := t.opt.UpdateLabel(); l != "" {
-			appendSep(menu)
-			appendItem(menu, idUpdate, l)
+	defer procDestroyMenu.Call(menu) // destroys the submenus with it
+	nodes, actions := build(t.opt)
+	menus := map[int]uintptr{0: menu}
+	for _, n := range nodes {
+		parent := menus[n.Parent]
+		switch {
+		case parent == 0:
+		case n.Sep:
+			procAppendMenuW.Call(parent, mfSeparator, 0, 0)
+		case n.sub:
+			sub, _, _ := procCreatePopupMenu.Call()
+			if sub == 0 {
+				continue
+			}
+			menus[n.ID] = sub
+			appendItem(parent, mfPopup|itemFlags(n), sub, n.Label)
+		default:
+			appendItem(parent, itemFlags(n), uintptr(n.ID), n.Label)
 		}
 	}
-	if t.opt.OnCheckUpdates != nil {
-		appendSep(menu)
-		appendItem(menu, idCheck, or(t.opt.CheckLabel, "Check for updates"))
-	}
-	appendSep(menu)
-	appendItem(menu, idQuit, or(t.opt.QuitLabel, "Quit"))
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	procSetForegroundWin.Call(uintptr(t.hwnd)) // so the menu auto-dismisses on focus loss
 	cmd, _, _ := procTrackPopupMenu.Call(menu, tpmReturnCmd|tpmRightBtn,
 		uintptr(pt.x), uintptr(pt.y), 0, uintptr(t.hwnd), 0)
-	if cmd != 0 {
-		t.dispatch(uint32(cmd))
+	if fn := actions[int(cmd)]; fn != nil {
+		go fn() // off the message loop: a slow callback (and Quit, which tears this loop down) can't deadlock it
 	}
 }
 
-// dispatch runs the action for a menu id off the message loop so a slow/blocking callback (and
-// Quit, which tears this loop down) can't deadlock the tray thread.
-func (t *tray) dispatch(id uint32) {
-	var fn func()
-	switch id {
-	case idShow:
-		fn = t.opt.OnShow
-	case idCheck:
-		fn = t.opt.OnCheckUpdates
-	case idUpdate:
-		fn = t.opt.OnUpdate
-	case idQuit:
-		fn = t.opt.OnQuit
-	}
-	if fn != nil {
-		go fn()
+// showWindow is the left-click action.
+func (t *tray) showWindow() {
+	if t.opt.OnShow != nil {
+		go t.opt.OnShow()
 	}
 }
 
-func appendItem(menu uintptr, id uint32, label string) {
+func itemFlags(n node) uintptr {
+	f := uintptr(mfString)
+	if n.Toggle == 2 {
+		f |= mfChecked
+	}
+	if n.Disabled {
+		f |= mfGrayed
+	}
+	return f
+}
+
+func appendItem(menu, flags, id uintptr, label string) {
 	p, _ := syscall.UTF16PtrFromString(label)
-	procAppendMenuW.Call(menu, mfString, uintptr(id), uintptr(unsafe.Pointer(p)))
-}
-
-func appendSep(menu uintptr) { procAppendMenuW.Call(menu, mfSeparator, 0, 0) }
-
-func or(s, d string) string {
-	if s == "" {
-		return d
-	}
-	return s
+	procAppendMenuW.Call(menu, flags, id, uintptr(unsafe.Pointer(p)))
 }
 
 // loadAppIcon extracts the exe's first icon (the committed brand .syso, same source as the Fyne

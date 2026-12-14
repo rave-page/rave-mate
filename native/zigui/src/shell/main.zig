@@ -39,6 +39,7 @@ test {
     _ = @import("surfplan.zig");
     _ = @import("frameslot.zig");
     _ = host;
+    if (!is_windows) _ = @import("lintray.zig");
 }
 
 const max_frame_line: usize = 64 << 20;
@@ -117,6 +118,10 @@ pub fn main(init: std.process.Init) !void {
         const args = try init.minimal.args.toSlice(init.arena.allocator());
         if (args.len > 1 and std.mem.eql(u8, args[1], "--probe")) {
             exitProcess(if (host.probe()) 0 else 3);
+        }
+        // `rave-shell --tray [icon]`: tray icon + menu host (lintray.zig), driven over stdio.
+        if (args.len > 1 and std.mem.eql(u8, args[1], "--tray")) {
+            @import("lintray.zig").run(gpa, if (args.len > 2) args[2].ptr else null);
         }
     }
     // Before any window: claim the app's taskbar identity, else Windows derives one from this
