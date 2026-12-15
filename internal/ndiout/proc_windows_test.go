@@ -3,7 +3,6 @@
 package ndiout
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,8 +27,7 @@ func TestRealChildRuntimeMissingParks(t *testing.T) {
 	t.Setenv("NDI_RUNTIME_DIR_V5", empty)
 	spawns := 0
 	s := New(Options{Spawn: func() (Proc, error) { spawns++; return Spawn() }, BackoffMin: 10 * time.Millisecond})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go s.Run(ctx)
 	s.Set([]Want{{Name: "rave-mate-ndi gotest absent"}})
 	waitFor(t, "runtime_missing", func() bool { return s.Status().State == StateRuntimeMissing })
@@ -47,8 +45,7 @@ func TestRealChildProtocol(t *testing.T) {
 		t.Skip("NDI runtime not installed")
 	}
 	s := New(Options{})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go s.Run(ctx)
 	s.Set([]Want{{Name: "rave-mate-ndi gotest absent", FPS: 30}})
 	waitFor(t, "running", func() bool { return s.Status().State == StateRunning })

@@ -2,7 +2,6 @@ package ndiout
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"io"
 	"sync"
@@ -115,8 +114,7 @@ func TestNormalize(t *testing.T) {
 func TestNoChildWithoutSenders(t *testing.T) {
 	sp := &spawner{}
 	s := New(Options{Spawn: sp.spawn})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go s.Run(ctx)
 	time.Sleep(50 * time.Millisecond)
 	if sp.n.Load() != 0 || s.Status().State != StateOff {
@@ -127,8 +125,7 @@ func TestNoChildWithoutSenders(t *testing.T) {
 func TestSetSpawnsAndForwardsDeclarativeSet(t *testing.T) {
 	sp := &spawner{}
 	s := New(Options{Spawn: sp.spawn})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go s.Run(ctx)
 	s.Set([]Want{{Name: "rave-mate link A", FPS: 30}})
 	waitFor(t, "spawn", func() bool { return sp.n.Load() == 1 })
@@ -168,8 +165,7 @@ func TestSetSpawnsAndForwardsDeclarativeSet(t *testing.T) {
 func TestRuntimeMissingDoesNotRestartLoop(t *testing.T) {
 	sp := &spawner{}
 	s := New(Options{Spawn: sp.spawn, BackoffMin: time.Millisecond})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go s.Run(ctx)
 	s.Set([]Want{{Name: "x"}})
 	waitFor(t, "spawn", func() bool { return sp.n.Load() == 1 })
@@ -189,8 +185,7 @@ func TestRuntimeMissingDoesNotRestartLoop(t *testing.T) {
 func TestCrashRestartsWithBackoff(t *testing.T) {
 	sp := &spawner{}
 	s := New(Options{Spawn: sp.spawn, BackoffMin: 20 * time.Millisecond, BackoffMax: 80 * time.Millisecond})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go s.Run(ctx)
 	s.Set([]Want{{Name: "x"}})
 	waitFor(t, "spawn", func() bool { return sp.n.Load() == 1 })
@@ -213,8 +208,7 @@ func TestCrashRestartsWithBackoff(t *testing.T) {
 func TestSpawnFailureParks(t *testing.T) {
 	var n atomic.Int32
 	s := New(Options{Spawn: func() (Proc, error) { n.Add(1); return nil, ErrUnsupported }})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go s.Run(ctx)
 	s.Set([]Want{{Name: "x"}})
 	waitFor(t, "unavailable", func() bool { return s.Status().State == StateUnavailable })
