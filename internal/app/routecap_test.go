@@ -57,15 +57,16 @@ func TestResolveRemembered(t *testing.T) {
 	}
 }
 
-// Route commands accept the peer NAME (as `ctl peers` shows it), case-insensitively, besides the full
-// id and an id prefix; an ambiguous token lists its candidates (`ctl route-ndi sus webcam on` failed).
+// Route commands accept the peer NAME (locally stored nickname of a trusted remembered peer),
+// case-insensitively, besides the full id and an id prefix (`ctl route-ndi sus webcam on` failed).
 func TestResolveRoutePeerByName(t *testing.T) {
 	list := []config.RememberedReceive{
 		{Peer: "8f3a01c2d4e5", SourceID: "webcam:c920", Name: "HD Pro Webcam C920"},
 		{Peer: "77aa00bb11cc", SourceID: "spout:VRCSender1", Name: "VRCSender1"},
 		{Peer: "77ab99887766", SourceID: "spout:Arena", Name: "Arena"},
 	}
-	names := map[string]string{"8f3a01c2d4e5": "sus", "77aa00bb11cc": "lil-biatch", "77ab99887766": "lil-biatch-2"}
+	peers := map[string]routePeer{"8f3a01c2d4e5": {Name: "sus", State: "connected"},
+		"77aa00bb11cc": {Name: "lil-biatch", State: "connected"}, "77ab99887766": {Name: "lil-biatch-2", State: "paired"}}
 	for _, tc := range []struct{ peer, src, want string }{
 		{"sus", "webcam", "8f3a01c2d4e5"},
 		{"SUS", "webcam", "8f3a01c2d4e5"},            // name, case-insensitive
@@ -74,21 +75,66 @@ func TestResolveRoutePeerByName(t *testing.T) {
 		{"lil-biatch", "vrcsender1", "77aa00bb11cc"}, // exact name beats the "lil-biatch-2" substring
 		{"biatch-2", "arena", "77ab99887766"},        // unambiguous name substring
 	} {
-		r, err := resolveRemembered(list, names, tc.peer, tc.src)
+		r, err := resolveRemembered(list, peers, tc.peer, tc.src)
 		if err != nil || r.Peer != tc.want {
 			t.Errorf("%q: got %q err %v, want %q", tc.peer, r.Peer, err, tc.want)
 		}
 	}
-	_, err := resolveRemembered(list, names, "77a", "x") // prefix of two peers
-	if err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "lil-biatch (") || !strings.Contains(err.Error(), "lil-biatch-2 (") {
+	_, err := resolveRemembered(list, peers, "77a", "x") // prefix of two peers, neither owns "x"
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), `"lil-biatch" (connected)`) || !strings.Contains(err.Error(), `"lil-biatch-2" (paired)`) {
 		t.Fatalf("ambiguous prefix: %v", err)
 	}
-	_, err = resolveRemembered(list, names, "biatch", "x") // substring of two names
-	if err == nil || !strings.Contains(err.Error(), "ambiguous") {
-		t.Fatalf("ambiguous name: %v", err)
-	}
-	if _, err := resolveRemembered(list, names, "ghost", "x"); err == nil || !strings.Contains(err.Error(), "no received source from a peer matching") {
+	if _, err := resolveRemembered(list, peers, "ghost", "x"); err == nil || !strings.Contains(err.Error(), "no received source from a peer matching") {
 		t.Fatalf("miss: %v", err)
+	}
+}
+
+// Identity confusion guard: a token that matches one peer by id prefix and ANOTHER by name is
+// ambiguous even when only one of them owns the source; names come only from trusted remembered
+// peers (an unpaired remote's advertised name is never in routePeers).
+func TestResolveRoutePeerIDPrefixVersusName(t *testing.T) {
+	list := []config.RememberedReceive{
+		{Peer: "abc123", SourceID: "webcam", Name: "Webcam"},
+		{Peer: "zzz999", SourceID: "spout:X", Name: "X"},
+	}
+	peers := map[string]routePeer{"abc123": {Name: "studio"}, "zzz999": {Name: "ab"}}
+	_, err := resolveRemembered(list, peers, "ab", "webcam") // id prefix of abc123, name of zzz999
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("id-prefix vs name must be ambiguous: %v", err)
+	}
+	if r, err := resolveRemembered(list, peers, "abc123", "webcam"); err != nil || r.Peer != "abc123" {
+		t.Fatalf("exact id wins: %+v %v", r, err)
+	}
+	if _, err := resolveRemembered(list, map[string]routePeer{"abc123": {State: "discovered"}}, "studio", "webcam"); err == nil {
+		t.Fatal("a peer without a trusted local name must not resolve by name")
+	}
+}
+
+// The set-PC case 2026-12-15: `ctl peers` lists "sus" (cze9Zwhb…, connected) and "SUS" (f949Bdt5…,
+// paired, stale identity, same IP). Both hold a "webcam" entry, f949's superseded by cze9. The name
+// ties case-insensitively; narrowing to non-superseded owners resolves to cze9. A source neither
+// holds stays ambiguous with id prefix + name + state listed.
+func TestResolveRoutePeerSetPCSusTwins(t *testing.T) {
+	const live, stale = "cze9ZwhbT-3MCn00g02_6xvRiGUJUYFhBljPV4hlJiU", "f949Bdt5zxjwBJk88WnlInBntUki9APBNigTQ5e033o"
+	list := []config.RememberedReceive{
+		{Peer: live, SourceID: "pw:spout2pw.VRChat.VRCSender1", Name: "Spout2PW (VRChat): VRCSender1"},
+		{Peer: live, SourceID: "webcam", Name: "Webcam HD Pro Webcam C920"},
+		{Peer: stale, SourceID: "spout:VRCSender1", Name: "VRCSender1", SupersededBy: live},
+		{Peer: stale, SourceID: "webcam", Name: "Webcam HD Pro Webcam C920", SupersededBy: live},
+	}
+	peers := map[string]routePeer{live: {Name: "sus", State: "connected"}, stale: {Name: "SUS", State: "paired"}}
+	for _, tok := range []string{"sus", "SUS"} {
+		r, err := resolveRemembered(list, peers, tok, "webcam")
+		if err != nil || r.Peer != live {
+			t.Fatalf("route-ndi %s webcam: %+v %v", tok, r, err)
+		}
+	}
+	if r, err := resolveRemembered(list, peers, "f949", "webcam"); err != nil || r.Peer != stale {
+		t.Fatalf("stale identity by id prefix: %+v %v", r, err)
+	}
+	_, err := resolveRemembered(list, peers, "sus", "arena")
+	if err == nil || !strings.Contains(err.Error(), `cze9ZwhbT-3M… "sus" (connected)`) || !strings.Contains(err.Error(), `f949Bdt5zxjw… "SUS" (paired)`) {
+		t.Fatalf("no owner: %v", err)
 	}
 }
 

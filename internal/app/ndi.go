@@ -188,7 +188,7 @@ func (c *appControl) RouteNDI(peer, arg string) string {
 		}
 	}
 	gcfg, list := sel.NDIConfig()
-	r, err := resolveRemembered(list, c.peerNames(), peer, arg)
+	r, err := resolveRemembered(list, c.routePeers(), peer, arg)
 	if err != nil {
 		return "error: " + err.Error()
 	}

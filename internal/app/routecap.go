@@ -56,14 +56,29 @@ func cutCapFlags(s string) (rest string, kbps, fps capArg, err error) {
 }
 
 // resolveRemembered resolves (peer token, source token) among the RECEIVED (remembered) sources:
-// peer = id, id prefix or peer name (names = peerNames()); source matches an exact id, a
-// case-insensitive name, else an unambiguous name substring.
-func resolveRemembered(list []config.RememberedReceive, names map[string]string, peerTok, srcTok string) (config.RememberedReceive, error) {
+// peer = resolveRoutePeer over routePeers(), name ties narrowed to the peers holding a matching entry
+// (non-superseded first); source matches an exact id, a case-insensitive name, else an unambiguous
+// name substring.
+func resolveRemembered(list []config.RememberedReceive, peers map[string]routePeer, peerTok, srcTok string) (config.RememberedReceive, error) {
 	ids := make([]string, 0, len(list))
 	for _, r := range list {
 		ids = append(ids, r.Peer)
 	}
-	pid, err := resolveRoutePeer(ids, names, peerTok, fmt.Errorf("no received source from a peer matching %q (run `ctl routes`)", peerTok))
+	st, lt := strings.TrimSpace(srcTok), strings.ToLower(strings.TrimSpace(srcTok))
+	owns := func(id string) int {
+		lvl := ownsNone
+		for _, r := range list {
+			if r.Peer != id || (r.SourceID != st && !strings.Contains(strings.ToLower(r.Name), lt)) {
+				continue
+			}
+			if r.SupersededBy == "" {
+				return ownsActive
+			}
+			lvl = ownsSuperseded
+		}
+		return lvl
+	}
+	pid, err := resolveRoutePeer(ids, peers, peerTok, fmt.Errorf("no received source from a peer matching %q (run `ctl routes`)", peerTok), owns)
 	if err != nil {
 		return config.RememberedReceive{}, err
 	}
@@ -112,7 +127,7 @@ func (c *appControl) RouteCap(peer, arg string) string {
 	if source == "" {
 		return "usage: route-cap <peer> <source> [--kbps N|none] [--fps N|none]"
 	}
-	r, err := resolveRemembered(c.cfg.Features.MediaLink.RememberedReceives, c.peerNames(), peer, source)
+	r, err := resolveRemembered(c.cfg.Features.MediaLink.RememberedReceives, c.routePeers(), peer, source)
 	if err != nil {
 		return "error: " + err.Error()
 	}

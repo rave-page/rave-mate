@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -235,10 +236,14 @@ func matchNode(cands []nodeCand, token string) (id string, ambiguous []nodeCand,
 	return "", ambiguous, false
 }
 
-// peerNames maps node id -> the display name `ctl peers` shows (remembered nickname, discovered
-// name, live nickname). Empty without a peer manager.
-func (c *appControl) peerNames() map[string]string {
-	out := map[string]string{}
+// routePeer is what a route command may match a peer token against besides its id. Name is the
+// LOCALLY stored nickname of a remembered, SAS-paired (trusted) peer only - never a name a discovered
+// or not-yet-paired remote advertises (identity confusion). State is for the ambiguity listing.
+type routePeer struct{ Name, State string }
+
+// routePeers builds the route-command peer view: trusted remembered nicknames + `ctl peers` state.
+func (c *appControl) routePeers() map[string]routePeer {
+	out := map[string]routePeer{}
 	if c == nil || c.peerMgr == nil {
 		return out
 	}
@@ -246,39 +251,109 @@ func (c *appControl) peerNames() map[string]string {
 	if c.disc != nil {
 		disc = c.disc.Peers()
 	}
-	for _, r := range mergePeers(c.peerMgr.Remembered(), disc, c.peerMgr.Connections()) {
-		if r.Name != "" {
-			out[r.NodeID] = r.Name
+	rem := c.peerMgr.Remembered()
+	for _, r := range mergePeers(rem, disc, c.peerMgr.Connections()) {
+		out[r.NodeID] = routePeer{State: r.State}
+	}
+	for _, p := range rem {
+		if p.Trusted && p.Nickname != "" {
+			rp := out[p.NodeID]
+			rp.Name = p.Nickname
+			out[p.NodeID] = rp
 		}
 	}
 	return out
 }
 
-// resolveRoutePeer resolves a peer token (full id, id prefix or peer name, case-insensitive) among
-// the node ids a route command can act on. names = peerNames(). noMatch is the caller's miss error;
-// an ambiguous token lists the candidates.
-func resolveRoutePeer(ids []string, names map[string]string, tok string, noMatch error) (string, error) {
+// Ownership levels for narrowing a name-ambiguous peer token to the peers that hold the <source>.
+const (
+	ownsNone       = 0
+	ownsSuperseded = 1 // only via an entry superseded by a successor identity (peerlink.Succession)
+	ownsActive     = 2
+)
+
+// resolveRoutePeer resolves a peer token among the node ids a route command can act on (peers =
+// routePeers()). Rank: exact id (case-insensitive) wins outright; else id-prefix hits and exact-name
+// hits (name substring only when no exact name) are pooled. One peer = resolved. A token that hits
+// one peer by id prefix and ANOTHER by name is ambiguous - never picked. Several peers by name only
+// (e.g. a stale pairing "SUS" beside the live "sus") narrow to the peers that own the <source>
+// (owns, nil = no narrowing): active owners first, then superseded-only owners; exactly one = it.
+// Otherwise an error lists the candidates (id prefix, name, state). noMatch is the caller's miss error.
+func resolveRoutePeer(ids []string, peers map[string]routePeer, tok string, noMatch error, owns func(id string) int) (string, error) {
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		return "", noMatch
+	}
 	seen := map[string]bool{}
-	cands := make([]nodeCand, 0, len(ids))
+	var uniq []string
 	for _, id := range ids {
 		if !seen[id] {
 			seen[id] = true
-			cands = append(cands, nodeCand{ID: id, Name: names[id]})
+			uniq = append(uniq, id)
 		}
 	}
-	id, amb, ok := matchNode(cands, tok)
-	if ok {
-		return id, nil
+	for _, id := range uniq {
+		if strings.EqualFold(id, tok) {
+			return id, nil
+		}
 	}
-	if len(amb) == 0 {
+	lt := strings.ToLower(tok)
+	var byID, byName []string
+	for _, id := range uniq {
+		if strings.HasPrefix(strings.ToLower(id), lt) {
+			byID = append(byID, id)
+		}
+		if n := peers[id].Name; n != "" && strings.EqualFold(n, tok) {
+			byName = append(byName, id)
+		}
+	}
+	if len(byName) == 0 {
+		for _, id := range uniq {
+			if n := peers[id].Name; n != "" && strings.Contains(strings.ToLower(n), lt) {
+				byName = append(byName, id)
+			}
+		}
+	}
+	pool := append(append([]string(nil), byID...), byName...)
+	slices.Sort(pool)
+	pool = slices.Compact(pool)
+	switch {
+	case len(pool) == 0:
 		return "", noMatch
+	case len(pool) == 1:
+		return pool[0], nil
 	}
-	labels := make([]string, 0, len(amb))
-	for _, c := range amb {
-		labels = append(labels, peerLabel(c.ID, c.Name))
+	crossed := len(byID) > 0 && len(byName) > 0 // id prefix and name point at different peers
+	if !crossed && owns != nil {
+		for _, lvl := range []int{ownsActive, ownsSuperseded} {
+			var hit []string
+			for _, id := range pool {
+				if owns(id) == lvl {
+					hit = append(hit, id)
+				}
+			}
+			if len(hit) == 1 {
+				return hit[0], nil
+			}
+			if len(hit) > 1 {
+				pool = hit
+				break
+			}
+		}
 	}
-	sort.Strings(labels)
-	return "", fmt.Errorf("peer %q is ambiguous: %s - use more of the node id", strings.TrimSpace(tok), strings.Join(labels, ", "))
+	labels := make([]string, 0, len(pool))
+	for _, id := range pool {
+		p := peers[id]
+		l := peerShort(id)
+		if p.Name != "" {
+			l += fmt.Sprintf(" %q", p.Name)
+		}
+		if p.State != "" {
+			l += " (" + p.State + ")"
+		}
+		labels = append(labels, l)
+	}
+	return "", fmt.Errorf("peer %q is ambiguous: %s - use more of the node id", tok, strings.Join(labels, ", "))
 }
 
 // Pair initiates pairing with a discovered node id|name or a direct host:port, then blocks (bounded)
@@ -679,15 +754,24 @@ func writePause(b *strings.Builder, name string, p medialink.PauseDist) {
 }
 
 // resolveRemoteSource resolves (peer token, source token) to a (peerNodeID, sourceID) among the
-// remote adverts (peer: id, id prefix or name; names = peerNames()). source matches a Desc.Name
-// (case-insensitive) or an exact Desc.ID.
-func resolveRemoteSource(srcs []mediaroute.RemoteSource, names map[string]string, peerTok, srcTok string) (peerID, sourceID string, err error) {
+// remote adverts (peer: resolveRoutePeer over routePeers(), narrowed to peers advertising the
+// source). source matches a Desc.Name (case-insensitive) or an exact Desc.ID.
+func resolveRemoteSource(srcs []mediaroute.RemoteSource, peers map[string]routePeer, peerTok, srcTok string) (peerID, sourceID string, err error) {
 	peerTok, srcTok = strings.TrimSpace(peerTok), strings.TrimSpace(srcTok)
 	ids := make([]string, 0, len(srcs))
 	for _, s := range srcs {
 		ids = append(ids, s.Peer)
 	}
-	pid, err := resolveRoutePeer(ids, names, peerTok, fmt.Errorf("no peer advertising sources matches %q (run `ctl media-sources`)", peerTok))
+	lt := strings.ToLower(srcTok)
+	owns := func(id string) int {
+		for _, s := range srcs {
+			if s.Peer == id && (s.Desc.ID == srcTok || strings.Contains(strings.ToLower(s.Desc.Name), lt)) {
+				return ownsActive
+			}
+		}
+		return ownsNone
+	}
+	pid, err := resolveRoutePeer(ids, peers, peerTok, fmt.Errorf("no peer advertising sources matches %q (run `ctl media-sources`)", peerTok), owns)
 	if err != nil {
 		return "", "", err
 	}
@@ -725,7 +809,7 @@ func (c *appControl) RouteStart(peer, source string) string {
 		return "media plane unavailable"
 	}
 	source, transport := cutTransportFlag(source)
-	pid, sourceID, err := resolveRemoteSource(c.mediaRoutes.RemoteVideoSources(), c.peerNames(), peer, source)
+	pid, sourceID, err := resolveRemoteSource(c.mediaRoutes.RemoteVideoSources(), c.routePeers(), peer, source)
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -780,7 +864,18 @@ func (c *appControl) RouteStop(peer, source string) string {
 		ids = append(ids, r.Peer)
 	}
 	errMiss := errors.New("no live route")
-	pid, err := resolveRoutePeer(ids, c.peerNames(), peer, errMiss)
+	var owns func(string) int
+	if src := strings.ToLower(strings.TrimSpace(source)); src != "all" {
+		owns = func(id string) int {
+			for _, r := range recv {
+				if r.Peer == id && strings.Contains(strings.ToLower(r.Name), src) {
+					return ownsActive
+				}
+			}
+			return ownsNone
+		}
+	}
+	pid, err := resolveRoutePeer(ids, c.routePeers(), peer, errMiss, owns)
 	if errors.Is(err, errMiss) {
 		// No live route: a remembered entry (e.g. one stuck offering) is paused by config.
 		return c.routeIntent(peer, source, "pause")
@@ -831,7 +926,7 @@ func (c *appControl) routeIntent(peer, source, op string) string {
 	if !ok || c.cfg == nil {
 		return "error: remembered receives unsupported by this media plane"
 	}
-	r, err := resolveRemembered(c.cfg.Features.MediaLink.RememberedReceives, c.peerNames(), peer, source)
+	r, err := resolveRemembered(c.cfg.Features.MediaLink.RememberedReceives, c.routePeers(), peer, source)
 	if err != nil {
 		return "error: " + err.Error()
 	}
