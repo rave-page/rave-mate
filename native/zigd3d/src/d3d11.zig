@@ -355,7 +355,11 @@ pub const ID3D11VideoContext = extern struct {
         // squashes those alignment rows into the output - so this slot is load-bearing on the
         // decode path, and it splits the old _p29 pad 24 → 1 + 1 + 22.
         VideoProcessorSetStreamSourceRect: *const fn (*anyopaque, *anyopaque, u32, i32, ?*const RECT) callconv(.winapi) void,
-        _p31: [22]VOP, // SetStreamDestRect(31)..GetStreamExtension(52)
+        _p31: [6]VOP, // SetStreamDestRect(31) SetStreamAlpha SetStreamPalette SetStreamPixelAspectRatio SetStreamLumaKey SetStreamStereoFormat(36)
+        // Auto processing (driver denoise/edge-enhance) is ON by default on some drivers: a format
+        // conversion that must be colour-exact turns it off.
+        VideoProcessorSetStreamAutoProcessingMode: *const fn (*anyopaque, *anyopaque, u32, i32) callconv(.winapi) void, // 37
+        _p38: [15]VOP, // SetStreamFilter(38)..GetStreamExtension(52)
         VideoProcessorBlt: *const fn (*anyopaque, *anyopaque, *anyopaque, u32, u32, *const D3D11_VIDEO_PROCESSOR_STREAM) callconv(.winapi) HRESULT,
     },
 };
@@ -418,4 +422,7 @@ test "vtable pads keep the audited slot numbers" {
     try std.testing.expectEqual(@as(usize, 8), @offsetOf(kmv, "AcquireSync") / @sizeOf(VOP));
     const vcv = @typeInfo(@TypeOf(@as(ID3D11VideoContext, undefined).v)).pointer.child;
     try std.testing.expectEqual(@as(usize, 53), @offsetOf(vcv, "VideoProcessorBlt") / @sizeOf(VOP));
+    try std.testing.expectEqual(@as(usize, 37), @offsetOf(vcv, "VideoProcessorSetStreamAutoProcessingMode") / @sizeOf(VOP));
+    try std.testing.expectEqual(@as(usize, 15), @offsetOf(vcv, "VideoProcessorSetOutputColorSpace") / @sizeOf(VOP));
+    try std.testing.expectEqual(@as(usize, 28), @offsetOf(vcv, "VideoProcessorSetStreamColorSpace") / @sizeOf(VOP));
 }
