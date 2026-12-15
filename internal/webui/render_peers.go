@@ -13,6 +13,7 @@ import (
 	"rave.page/mate/internal/i18n"
 	"rave.page/mate/internal/medialink"
 	"rave.page/mate/internal/mediaroute"
+	"rave.page/mate/internal/ndiout"
 	"rave.page/mate/internal/peerbridge"
 	"rave.page/mate/internal/peerlink"
 	"rave.page/mate/internal/peers"
@@ -83,9 +84,18 @@ type peerRecvRowSt struct {
 	Line string `json:"line"`
 	Btn  uiBtn  `json:"btn"`
 	// Caps = an active receive: per-source max bitrate + max fps selects under the row.
-	Caps bool     `json:"caps"`
-	Kbps selState `json:"kbps"`
-	FPS  selState `json:"fps"`
+	Caps bool       `json:"caps"`
+	Kbps selState   `json:"kbps"`
+	FPS  selState   `json:"fps"`
+	NDI  *peerNDISt `json:"ndi,omitempty"` // nil = no NDI line (offered row / no NDI surface)
+}
+
+// peerNDISt is an active receive's NDI output line: state text + the on/off `.rp-chip`.
+type peerNDISt struct {
+	State string `json:"state"`
+	Label string `json:"label"`
+	On    bool   `json:"on"`
+	Act   string `json:"act"`
 }
 
 // peerRecvSt is the "Receive video" block (hidden when nothing is offered or active).
@@ -569,6 +579,12 @@ func (u *UI) peerRecvState(resolve func(string) string) peerRecvSt {
 		return peerRecvSt{}
 	}
 	st := peerRecvSt{Show: true, Head: i18n.T("peers.receiveVideo")}
+	nc, _ := mr.(ndiRouteCtl)
+	var nst ndiout.Status
+	nLive := false
+	if nc != nil && len(recvs) > 0 {
+		nst, nLive = nc.NDIStatus()
+	}
 	receiving := map[string]bool{}
 	for _, r := range recvs {
 		receiving[r.Peer+"\x00"+r.SourceID] = true // by id: a renamed source is still the same receive
@@ -581,6 +597,13 @@ func (u *UI) peerRecvState(resolve func(string) string) peerRecvSt {
 			Kbps: resolveSelectBox(i18n.T("peers.capBitrate"), "media-cap-kbps:"+r.Peer+"/"+r.SourceID, capKbpsOptions(kbps), strconv.Itoa(kbps)),
 			FPS:  resolveSelectBox(i18n.T("peers.capFps"), "media-cap-fps:"+r.Peer+"/"+r.SourceID, capFPSOptions(fps), strconv.Itoa(fps)),
 		})
+		if nc != nil && u.svc.Cfg != nil {
+			on := u.svc.Cfg.Features.MediaLink.ReceiveNDI(r.Peer, r.SourceID)
+			st.Rows[len(st.Rows)-1].NDI = &peerNDISt{
+				State: ndiStateText(on, u.svc.Cfg.Features.MediaLink.NDIOutput.Enabled, r.Sender(), nst, nLive),
+				Label: i18n.T("peers.ndiChip"), On: on, Act: "media-ndi:" + r.Peer + "/" + r.SourceID,
+			}
+		}
 	}
 	if len(recvs) > 0 {
 		st.Note = i18n.T("peers.capsNote")
@@ -595,6 +618,46 @@ func (u *UI) peerRecvState(resolve func(string) string) peerRecvSt {
 		})
 	}
 	return st
+}
+
+// ndiRouteCtl is the NDI output surface of the receive control (app rememberingReceives).
+type ndiRouteCtl interface {
+	SetReceiveNDI(peer, sourceID string, on bool) error
+	SetNDIOutput(enabled bool, fps int) error
+	NDIStatus() (ndiout.Status, bool)
+}
+
+// ndiStateText is one receive's NDI line: selection, global switch, then the child's sender state.
+func ndiStateText(on, global bool, sender string, st ndiout.Status, live bool) string {
+	switch {
+	case !on:
+		return i18n.T("peers.ndiOff")
+	case !global:
+		return i18n.T("peers.ndiGlobalOff")
+	case st.State == ndiout.StateRuntimeMissing:
+		return i18n.T("peers.ndiRuntimeMissing")
+	case st.State == ndiout.StateUnavailable || st.State == ndiout.StateBackoff:
+		return i18n.T("peers.ndiError", i18n.A{"error": st.Err})
+	case !live:
+		return i18n.T("peers.ndiStarting")
+	}
+	for _, s := range st.Senders {
+		if s.Name != sender {
+			continue
+		}
+		switch s.State {
+		case "live", "idle":
+			return i18n.T("peers.ndiLive", i18n.A{"fps": strconv.FormatFloat(s.FPS, 'f', 1, 64), "n": strconv.Itoa(s.Connections)})
+		case ndiout.SenderStalled:
+			return i18n.T("peers.ndiStalled")
+		case "waiting":
+			return i18n.T("peers.ndiWaiting")
+		case "failed":
+			return i18n.T("peers.ndiError", i18n.A{"error": s.Detail})
+		}
+		break
+	}
+	return i18n.T("peers.ndiStarting")
 }
 
 // sourceCaps reads a received source's stored per-source caps (0 = none).
@@ -998,6 +1061,14 @@ func peerRecvHTML(st peerRecvSt) string {
 			btnRow(r.Btn.html()) + `</div>`)
 		if r.Caps {
 			b.WriteString(`<div class=fpair>` + selHTML(r.Kbps) + selHTML(r.FPS) + `</div>`)
+		}
+		if n := r.NDI; n != nil { // chips are controls (P16): aria-pressed carries the on/off state
+			cls, pressed := `"rp-chip"`, "false"
+			if n.On {
+				cls, pressed = `"rp-chip rp-chip--active"`, "true"
+			}
+			b.WriteString(`<div class=row><span class=row-label>` + html.EscapeString(n.State) + `</span><button class=` + cls +
+				` type=button aria-pressed=` + pressed + ` data-act="` + html.EscapeString(n.Act) + `">` + html.EscapeString(n.Label) + `</button></div>`)
 		}
 	}
 	if st.Note != "" {

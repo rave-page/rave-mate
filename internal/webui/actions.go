@@ -206,6 +206,24 @@ func (u *UI) mediaSetCap(arg, val string, isKbps bool) {
 	})
 }
 
+// mediaToggleNDI flips one received route's NDI output selection (persisted + pushed to the child).
+func (u *UI) mediaToggleNDI(arg string) {
+	nc, ok := u.svc.MediaRoutes.(ndiRouteCtl)
+	peer, src, found := strings.Cut(arg, "/")
+	if !ok || !found || u.svc.Cfg == nil {
+		return
+	}
+	on := !u.svc.Cfg.Features.MediaLink.ReceiveNDI(peer, src)
+	u.bg(func() {
+		err := nc.SetReceiveNDI(peer, src, on)
+		if err != nil {
+			u.toast(err.Error())
+		}
+		u.logErr("media ndi", err)
+		u.patchMain()
+	})
+}
+
 func (u *UI) mediaStop(session string) {
 	if u.svc.MediaRoutes != nil {
 		u.svc.MediaRoutes.StopReceive(session)

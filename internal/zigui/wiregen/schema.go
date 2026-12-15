@@ -838,8 +838,12 @@ var schema = []msg{
 		fs: []field{s(1, "Title", "title"), s(2, "Detail", "detail"), s(3, "Pipe", "pipe")},
 	},
 	{
+		name: "PeerNDI", goT: "peerNDISt", zigT: "peers.RecvNdi",
+		fs: []field{s(1, "State", "state"), s(2, "Label", "label"), b(3, "On", "on"), s(4, "Act", "act")},
+	},
+	{
 		name: "PeerRecvRow", goT: "peerRecvRowSt", zigT: "peers.RecvRow",
-		fs: []field{s(1, "Mark", "mark"), s(2, "Line", "line"), st(3, "Btn", "btn", "UiBtn"), b(4, "Caps", "caps"), st(5, "Kbps", "kbps", "SelState"), st(6, "FPS", "fps", "SelState")},
+		fs: []field{s(1, "Mark", "mark"), s(2, "Line", "line"), st(3, "Btn", "btn", "UiBtn"), b(4, "Caps", "caps"), st(5, "Kbps", "kbps", "SelState"), st(6, "FPS", "fps", "SelState"), op(7, "NDI", "ndi", "PeerNDI")},
 	},
 	{
 		name: "PeerRecv", goT: "peerRecvSt", zigT: "peers.Recv",

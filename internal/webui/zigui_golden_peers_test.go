@@ -135,7 +135,8 @@ func peersFixtures() map[string]peersSt {
 					Btn:  uiBtn{Label: "Stop", Variant: "destructive", Act: "media-stop:sess-1"},
 					Caps: true,
 					Kbps: peerSel("media-cap-kbps-node-1-spout-cam", "Max bitrate", "8 Mbps", [2]string{"0", "No cap"}, [2]string{"8000", "8 Mbps"}, [2]string{"12500", "12.5 Mbps"}),
-					FPS:  peerSel("media-cap-fps-node-1-spout-cam", "Max fps", "No cap", [2]string{"0", "No cap"}, [2]string{"30", "30"})},
+					FPS:  peerSel("media-cap-fps-node-1-spout-cam", "Max fps", "No cap", [2]string{"0", "No cap"}, [2]string{"30", "30"}),
+					NDI:  &peerNDISt{State: "NDI live · 30.0 fps · receivers 1", Label: "NDI", On: true, Act: "media-ndi:node-1/spout:cam"}},
 				{Mark: "◂ ", Line: "4K @ Studio PC",
 					Btn:  uiBtn{Label: "Stop", Variant: "destructive", Act: "media-stop:sess-2"},
 					Caps: true,
@@ -144,7 +145,8 @@ func peersFixtures() map[string]peersSt {
 						s.Open, s.Filter = true, "50"
 						return s
 					}(),
-					FPS: peerSel("media-cap-fps-node-1-spout-4K", "Max fps", "60", [2]string{"0", "No cap"}, [2]string{"60", "60"})},
+					FPS: peerSel("media-cap-fps-node-1-spout-4K", "Max fps", "60", [2]string{"0", "No cap"}, [2]string{"60", "60"}),
+					NDI: &peerNDISt{State: "NDI output off", Label: "NDI", Act: "media-ndi:node-1/spout:4K"}},
 				{Line: "screen @ Laptop · 1920x1080@60",
 					Btn: uiBtn{Label: "Receive", Variant: "go", Act: "media-recv:node-2\x1fdesc-9"}},
 			},
@@ -279,7 +281,8 @@ func peersFixtures() map[string]peersSt {
 					Btn:  uiBtn{Label: `St&op'`, Variant: "destructive", Act: `media-stop:s&"1'<>`},
 					Caps: true,
 					Kbps: peerSel(`media-cap-kbps-n&"1'<>`, `M&ax "bitrate"<>'`, `8 M&bps"`, [2]string{"0", `N&o "cap"`}, [2]string{"8000", `8 M&bps"`}),
-					FPS:  peerSel(`media-cap-fps-n&"1'<>`, `M&ax 'fps'<>`, `N&o "cap"`, [2]string{"0", `N&o "cap"`})},
+					FPS:  peerSel(`media-cap-fps-n&"1'<>`, `M&ax 'fps'<>`, `N&o "cap"`, [2]string{"0", `N&o "cap"`}),
+					NDI:  &peerNDISt{State: `N&DI "err" <x>'`, Label: `N&DI"`, On: true, Act: `media-ndi:n&"1'<>/s&rc`}},
 				{Line: `s&rc @ A"B`, Btn: uiBtn{Label: `R&ecv"`, Variant: "go", Act: "media-recv:n&2\x1fd\"9'<>"}},
 			},
 			Note: `C&aps "apply" <live>'`,
@@ -361,7 +364,8 @@ func peersFixtures() map[string]peersSt {
 			{Mark: "◂ ", Line: longS, Btn: uiBtn{Label: longS, Variant: "destructive", Act: strings.Repeat("media-stop:s", 80)},
 				Caps: true,
 				Kbps: peerSel(strings.Repeat("media-cap-kbps-n", 40), longS, longS, [2]string{longS, longS}),
-				FPS:  peerSel(strings.Repeat("media-cap-fps-n", 40), longS, "", [2]string{"", longS})},
+				FPS:  peerSel(strings.Repeat("media-cap-fps-n", 40), longS, "", [2]string{"", longS}),
+				NDI:  &peerNDISt{State: longS, Label: longS, Act: strings.Repeat("media-ndi:n/s", 80)}},
 		}, Note: longS},
 	}
 	long.Body.Cam = peerCamSt{Show: true, Empty: longS, Nodes: []camNodeSt{
@@ -420,7 +424,8 @@ func peersFixtures() map[string]peersSt {
 			{Mark: "◂ ", Line: "камера @ Студія", Btn: uiBtn{Label: "止める", Variant: "destructive", Act: "media-stop:сесія☂"},
 				Caps: true,
 				Kbps: peerSel("media-cap-kbps-узел☂", "Макс. битрейт", "8 Мбит/с", [2]string{"0", "Без ограничения"}, [2]string{"8000", "8 Мбит/с"}),
-				FPS:  peerSel("media-cap-fps-узел☂", "最大 fps", "30", [2]string{"0", "なし"}, [2]string{"30", "30"})},
+				FPS:  peerSel("media-cap-fps-узел☂", "最大 fps", "30", [2]string{"0", "なし"}, [2]string{"30", "30"}),
+				NDI:  &peerNDISt{State: "NDI ランタイム未インストール", Label: "NDI", On: true, Act: "media-ndi:узел☂/камера"}},
 		}, Note: "Ограничения на источник · 上限"},
 	}
 	unicode.Body.Cam = peerCamSt{Show: true, Empty: "нет камер", Nodes: []camNodeSt{

@@ -823,6 +823,7 @@ func run(parent context.Context, serviceMode bool) error {
 	// NDI republish set: from config until the remembered-receive wrapper exists (then read under its lock).
 	ndiWants := func() []ndiout.Want { return ndiWantsFrom(cfg.Features.MediaLink) }
 	var ndiPl *ndiPlane
+	var ndiRR *rememberingReceives // NDI selection surface (UI + ctl); nil without remembered receives
 	if useMediaChild {
 		label, _ := os.Hostname()
 		if label == "" {
@@ -1123,10 +1124,14 @@ func run(parent context.Context, serviceMode bool) error {
 		mediaRoutesCtl = rr
 		debuglog.Go(log, "receive-resume", func() { runReceiveResume(ctx, rr) })
 		ndiWants = rr.NDIWants
+		ndiRR = rr
 	}
 	if mediaChild != nil { // NDI output lives in the media child only (frame path isolation)
 		ndiPl = newNDIPlane(func() []ndiout.Want { return ndiWants() }, mediaChild.Media())
 		debuglog.Go(log, "ndi", func() { ndiPl.run(ctx) })
+		if ndiRR != nil { // before the UI exists: UI + ctl changes push at once, UI reads child status
+			ndiRR.ndiKick, ndiRR.ndiStatus = ndiPl.Kick, mediaChild.Media().NDIStatus
+		}
 	}
 	// Remember webcam UVC settings (zoom/exposure/…) per device; restored on the next device open.
 	if webcamCtl != nil {

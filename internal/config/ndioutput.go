@@ -55,6 +55,16 @@ func (m MediaLinkFeature) NDISenders() []NDISender {
 	return out
 }
 
+// ReceiveNDI reports whether a remembered receive is selected for NDI output.
+func (m MediaLinkFeature) ReceiveNDI(peer, sourceID string) bool {
+	for _, r := range m.RememberedReceives {
+		if r.Peer == peer && r.SourceID == sourceID {
+			return r.NDI
+		}
+	}
+	return false
+}
+
 // SetReceiveNDI selects/deselects one remembered receive for NDI output.
 func (m *MediaLinkFeature) SetReceiveNDI(peer, sourceID string, on bool) (changed, found bool) {
 	for i := range m.RememberedReceives {

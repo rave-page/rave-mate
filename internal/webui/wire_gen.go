@@ -7,7 +7,7 @@ import "rave.page/mate/internal/zigui"
 // RZW1 state-wire encoders (the binary v2 path; the JSON v1 path stays for fallback).
 // Field numbers + hash come from internal/zigui/wiregen/schema.go - regenerate, never edit.
 const (
-	wireSchemaHash         uint32 = 0x2dd61d20
+	wireSchemaHash         uint32 = 0x61cd9bbc
 	wireMsgAgState         uint16 = 1   // App Groups tab (full view + the #appgroups-body fragment share this state)
 	wireMsgLogsState       uint16 = 2   // Logs tab (full view)
 	wireMsgLogsLines       uint16 = 3   // #log-view inner fragment (filter change + ~1 Hz tick)
@@ -1886,6 +1886,13 @@ func (v peerRouteSt) encodeWire(w *zigui.WireWriter) {
 	w.Str(3, v.Pipe)
 }
 
+func (v peerNDISt) encodeWire(w *zigui.WireWriter) {
+	w.Str(1, v.State)
+	w.Str(2, v.Label)
+	w.Bool(3, v.On)
+	w.Str(4, v.Act)
+}
+
 func (v peerRecvRowSt) encodeWire(w *zigui.WireWriter) {
 	w.Str(1, v.Mark)
 	w.Str(2, v.Line)
@@ -1893,6 +1900,9 @@ func (v peerRecvRowSt) encodeWire(w *zigui.WireWriter) {
 	w.Bool(4, v.Caps)
 	w.Struct(5, func() { v.Kbps.encodeWire(w) })
 	w.Struct(6, func() { v.FPS.encodeWire(w) })
+	if v.NDI != nil {
+		w.OptStruct(7, func() { v.NDI.encodeWire(w) })
+	}
 }
 
 func (v peerRecvSt) encodeWire(w *zigui.WireWriter) {

@@ -15,6 +15,7 @@ import (
 	"rave.page/mate/internal/debuglog"
 	"rave.page/mate/internal/logbus"
 	"rave.page/mate/internal/mediaroute"
+	"rave.page/mate/internal/ndiout"
 	"rave.page/mate/internal/webcam"
 )
 
@@ -56,6 +57,10 @@ type rememberingReceives struct {
 	states map[string]ReceiveState
 	// lastReset: per peer, when a reconnect last reset its backoff (flap guard; reconcile goroutine).
 	lastReset map[string]time.Time
+	// NDI output (app/ndi.go): ndiKick pushes a changed selection at once (ndiPlane.Kick), ndiStatus
+	// reads the media child's rave-mate-ndi status. Both nil without the media child; set before the UI.
+	ndiKick   func()
+	ndiStatus func() (ndiout.Status, bool)
 }
 
 var _ mediaroute.HoldReporter = (*rememberingReceives)(nil)

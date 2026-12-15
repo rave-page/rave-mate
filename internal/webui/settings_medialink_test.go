@@ -106,7 +106,7 @@ func TestMediaLinkBlocks(t *testing.T) {
 	}
 	joined := strings.Join(acts, ",")
 	for _, want := range []string{"set-ml-device", "set-ml-encoder", "set-ml-maxfps", "set-ml-maxheight",
-		"set:ml-swonly", "set-ml-codec", "set-ml-bitrate", "set:ml-subprocess"} {
+		"set:ml-swonly", "set-ml-codec", "set-ml-bitrate", "set:ml-ndi", "set:ml-subprocess"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("%s missing from the card (acts: %s)", want, joined)
 		}

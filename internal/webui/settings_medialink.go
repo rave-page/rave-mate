@@ -61,6 +61,8 @@ func (u *UI) mediaLinkBlocks(mf *config.MediaLinkFeature) []setBlock {
 			sbSelectTip(i18n.T("settings.body.medialink.bitrate"), "set:ml-bitrate",
 				[][2]string{{"8", "8"}, {"12", "12"}, {"20", "20"}, {"30", "30"}, {"50", "50"}},
 				strconv.Itoa(mf.Bitrate()/1000), "ml-budget")),
+		sbToggle(i18n.T("settings.body.medialink.ndiOutput"), "set:ml-ndi", mf.NDIOutput.Enabled),
+		sbNote(i18n.T("settings.body.medialink.ndiNote")),
 
 		sbToggleTip(i18n.T("settings.body.medialink.subprocess"), "set:ml-subprocess",
 			mf.MediaSubprocess(), tipTopicSt("ml-isolation")),

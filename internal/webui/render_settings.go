@@ -1886,6 +1886,20 @@ func (u *UI) applySet(id, val string) {
 		u.patchMain()
 		return
 	}
+	if id == "ml-ndi" {
+		// Through the receive control when present: it saves, logs and pushes the set to the NDI child.
+		if nc, ok := u.svc.MediaRoutes.(ndiRouteCtl); ok {
+			u.bg(func() {
+				u.logErr("ndi output", nc.SetNDIOutput(b, -1))
+				u.patchMain()
+			})
+			return
+		}
+		f.MediaLink.NDIOutput.Enabled = b
+		u.saveCfg()
+		u.patchMain()
+		return
+	}
 	if id == "ws-mode" {
 		// Values mirror config.WorldSyncMode*. Re-render so the hosted world-id field toggles.
 		if v == "direct" || v == "hosted" {

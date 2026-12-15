@@ -100,8 +100,23 @@ func (r *rememberingReceives) SetReceiveNDI(peer, sourceID string, on bool) erro
 	if changed {
 		r.save()
 		r.log.Info("ndi", "route NDI output selection saved", map[string]any{"peer": peer, "source": sourceID, "ndi": on})
+		r.kickNDI()
 	}
 	return nil
+}
+
+func (r *rememberingReceives) kickNDI() {
+	if r.ndiKick != nil {
+		r.ndiKick()
+	}
+}
+
+// NDIStatus is the media child's rave-mate-ndi status (live=false: no media child / child not up).
+func (r *rememberingReceives) NDIStatus() (ndiout.Status, bool) {
+	if r.ndiStatus == nil {
+		return ndiout.Status{}, false
+	}
+	return r.ndiStatus()
 }
 
 // SetNDIOutput persists the global NDI output switch (fps < 0 = unchanged, 0 = per route).
@@ -115,6 +130,7 @@ func (r *rememberingReceives) SetNDIOutput(enabled bool, fps int) error {
 	if changed {
 		r.save()
 		r.log.Info("ndi", "NDI output setting saved", map[string]any{"enabled": enabled, "fps": fps})
+		r.kickNDI()
 	}
 	return nil
 }

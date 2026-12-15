@@ -71,6 +71,25 @@ rave-mate ctl route-ndi <peer> <source> on
 rave-mate ctl ndi on | off | fps <1..240|auto> | status
 ```
 
+`<peer>` = full node id, id prefix or the locally stored nickname of a SAS-paired peer (never an
+advertised name), case-insensitive; exact id wins, an id-prefix hit on one peer + a name hit on
+another is ambiguous. Name ties narrow to the peers owning a matching remembered `<source>`
+(non-superseded first); still ambiguous = error listing id prefix + name + state.
+
+## UI (2026-12-15)
+- Peers tab › Receive video: every active receive gets an NDI line under its cap selects: state
+  text + `.rp-chip` NDI control (`--active` + `aria-pressed=true` when selected). Act
+  `media-ndi:<peer>/<source>` -> `rememberingReceives.SetReceiveNDI` (save + ndiPlane.Kick).
+  Go `peerNDISt` (render_peers.go) == Zig `RecvNdi` (peers.zig), wire field 7 `PeerNDI` (golden +
+  three-way wire tests).
+- State text: NDI output off / on but global switch off / runtime not installed / error / starting /
+  waiting / `NDI live · {fps} fps · receivers {n}` / stalled. Source: media child `NDIStatus()` via
+  `rememberingReceives.ndiStatus`, sender matched by Spout sender name.
+- Settings › Media link, receiver group: switch `set:ml-ndi` (NDIOutput.Enabled, through the
+  receive control = saved + kicked) + note with the trademark line.
+- Reachable: mouse, keyboard (native button), `ctl click` on the data-act.
+- Not visually verified: installed app not redeployed, no screenshot.
+
 ## Measured (2026-12-15, set PC, NDI runtime 6.3.2.0)
 - Pixel check 720p60 test sender: 60.19 fps, 0 strip repeats, quadrant colours exact
   (TL 255,1,1 / TR 0,255,2 / BL 1,0,255 / BR 255,255,255 / C 129,128,129).
@@ -94,4 +113,3 @@ rave-mate ctl ndi on | off | fps <1..240|auto> | status
 - Timer mode (fallback writers) still beats against the source clock.
 - decMtxTimeouts not in log/ctl output; contention inferred from skipped_mutex 0 + dropped 0.
 - Real VR 4K source, Arena path, live app ctl path not exercised (installed app not redeployed).
-- No UI toggle: route panel is still Go-rendered (no Zig side); ctl only.

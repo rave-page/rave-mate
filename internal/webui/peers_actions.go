@@ -60,6 +60,7 @@ func init() {
 	// ── per-source receive caps (Peers → Receive video; ctl twin: route-cap) ──
 	onPrefix("media-cap-kbps:", func(u *UI, m actMsg) { u.mediaSetCap(m.arg("media-cap-kbps:"), m.Val, true) })
 	onPrefix("media-cap-fps:", func(u *UI, m actMsg) { u.mediaSetCap(m.arg("media-cap-fps:"), m.Val, false) })
+	onPrefix("media-ndi:", func(u *UI, m actMsg) { u.mediaToggleNDI(m.arg("media-ndi:")) })
 
 	// ── webcam ──
 	onPrefix("peers-cam-refresh:", func(u *UI, m actMsg) {

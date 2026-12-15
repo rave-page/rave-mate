@@ -41,7 +41,7 @@ const libviews = @import("libviews.zig");
 const libremote = @import("libremote.zig");
 const pickbrowse = @import("pickbrowse.zig");
 
-pub const schema_hash: u32 = 0x2dd61d20;
+pub const schema_hash: u32 = 0x61cd9bbc;
 pub const msg_ag_state: u16 = 1; // App Groups tab (full view + the #appgroups-body fragment share this state)
 pub const msg_logs_state: u16 = 2; // Logs tab (full view)
 pub const msg_logs_lines: u16 = 3; // #log-view inner fragment (filter change + ~1 Hz tick)
@@ -2355,6 +2355,16 @@ pub fn decodePeerRoute(r: *wire.Reader, out: *peers.Route) wire.Error!void {
     };
 }
 
+pub fn decodePeerNDI(r: *wire.Reader, out: *peers.RecvNdi) wire.Error!void {
+    while (try r.next()) |t| switch (t.field) {
+        1 => out.state = try r.str(t),
+        2 => out.label = try r.str(t),
+        3 => out.on = try r.boolean(t),
+        4 => out.act = try r.str(t),
+        else => try r.skip(t),
+    };
+}
+
 pub fn decodePeerRecvRow(r: *wire.Reader, out: *peers.RecvRow) wire.Error!void {
     while (try r.next()) |t| switch (t.field) {
         1 => out.mark = try r.str(t),
@@ -2363,6 +2373,7 @@ pub fn decodePeerRecvRow(r: *wire.Reader, out: *peers.RecvRow) wire.Error!void {
         4 => out.caps = try r.boolean(t),
         5 => out.kbps = try r.sub(c.Select, decodeSelState, t),
         6 => out.fps = try r.sub(c.Select, decodeSelState, t),
+        7 => out.ndi = try r.sub(peers.RecvNdi, decodePeerNDI, t),
         else => try r.skip(t),
     };
 }

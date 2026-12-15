@@ -52,6 +52,14 @@ pub const Route = struct {
     pipe: []const u8 = "", // "" = omitted
 };
 
+// RecvNdi is an active receive's NDI output line (Go peerNDISt): state text + the on/off chip.
+pub const RecvNdi = struct {
+    state: []const u8 = "",
+    label: []const u8 = "",
+    on: bool = false,
+    act: []const u8 = "",
+};
+
 pub const RecvRow = struct {
     mark: []const u8 = "", // trusted literal prefix, emitted raw
     line: []const u8 = "",
@@ -59,6 +67,7 @@ pub const RecvRow = struct {
     caps: bool = false, // active receive: per-source max bitrate + max fps selects under the row
     kbps: c.Select = .{},
     fps: c.Select = .{},
+    ndi: ?RecvNdi = null, // null = no NDI line (offered row, or no NDI control on this instance)
 };
 
 pub const Recv = struct {
@@ -345,6 +354,17 @@ fn renderMediaInner(h: *Html, s: Media) !void {
     if (s.recv.show) try renderRecv(h, s.recv);
 }
 
+// renderRecvNdi: state text left, `.rp-chip` control right (chips are controls, P16).
+fn renderRecvNdi(h: *Html, n: RecvNdi) !void {
+    try h.raw("<div class=row><span class=row-label>");
+    try h.esc(n.state);
+    try h.raw(if (n.on) "</span><button class=\"rp-chip rp-chip--active\" type=button aria-pressed=true data-act=\"" else "</span><button class=\"rp-chip\" type=button aria-pressed=false data-act=\"");
+    try h.esc(n.act);
+    try h.raw("\">");
+    try h.esc(n.label);
+    try h.raw("</button></div>");
+}
+
 fn renderRecv(h: *Html, s: Recv) !void {
     try h.raw("<div class=media-recv-head>");
     try h.esc(s.head);
@@ -364,6 +384,7 @@ fn renderRecv(h: *Html, s: Recv) !void {
             try c.selectBox(h, r.fps);
             try h.raw("</div>");
         }
+        if (r.ndi) |n| try renderRecvNdi(h, n);
     }
     if (s.note.len != 0) {
         try h.raw("<div class=media-sub>");
@@ -609,6 +630,19 @@ test "recv: active row carries the per-source cap selects + note; offered row do
     try std.testing.expect(std.mem.indexOf(u8, out, "id=\"ss-media-cap-kbps-n1-cam\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "id=\"ss-media-cap-fps-n1-cam\"") != null);
     try std.testing.expect(std.mem.endsWith(u8, out, "<div class=media-sub>caps apply live</div></div>"));
+}
+
+test "recv: NDI line = state text + chip control, pressed state mirrored" {
+    var h = Html.init(std.testing.allocator);
+    defer h.deinit();
+    const rows = [_]RecvRow{
+        .{ .mark = "◂ ", .line = "cam", .btn = .{ .label = "Stop", .variant = "destructive", .act = "media-stop:s1" }, .ndi = .{ .state = "NDI live · 15 fps", .label = "NDI", .on = true, .act = "media-ndi:n1/webcam" } },
+        .{ .mark = "◂ ", .line = "vrc", .btn = .{ .label = "Stop", .variant = "destructive", .act = "media-stop:s2" }, .ndi = .{ .state = "NDI off", .label = "NDI", .act = "media-ndi:n1/vrc" } },
+    };
+    try renderRecv(&h, .{ .show = true, .head = "Receive video", .rows = &rows });
+    const out = h.b.items;
+    try std.testing.expect(std.mem.indexOf(u8, out, "<div class=row><span class=row-label>NDI live · 15 fps</span><button class=\"rp-chip rp-chip--active\" type=button aria-pressed=true data-act=\"media-ndi:n1/webcam\">NDI</button></div>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<button class=\"rp-chip\" type=button aria-pressed=false data-act=\"media-ndi:n1/vrc\">") != null);
 }
 
 test "media plane: routes with pipeline line" {
