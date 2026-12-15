@@ -560,6 +560,7 @@ func runCtl(args []string) int {
 			"                       pw-nodes|peers|pair <nodeID|name|host:port>|pair-confirm <nodeID> yes|no|unpair <nodeID|name>|\n"+
 			"                       media-sources|routes|route-start <peer> <source> [--transport udp|tcp|auto]|route-stop <peer> <source|all>|\n"+
 			"                       route-cap <peer> <source> [--kbps N|none] [--fps N|none]|route-resume <peer> <source>|route-forget <peer> <source>|\n"+
+			"                       ndi [status|on|off|fps N|auto]|route-ndi <peer> <source> [on|off]|\n"+
 			"                       encoder-scan|remote-encoder-scan [NODEID]|\n"+
 			"                       frame-shot OUT.PNG [GRABS] [X,Y,W,H] SENDER...|remote-frame-shot OUT.PNG [GRABS] [X,Y,W,H] [@NODEID] SENDER...|\n"+
 			"                       testcard [start [WxH@fps]|stop|stats|reset]|remote-testcard [@NODEID] ...|\n"+
@@ -683,6 +684,24 @@ func runCtl(args []string) int {
 			return 2
 		}
 		resp, err := app.Send("ROUTE-CAP " + args[1] + " " + strings.Join(args[2:], " "))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ctl:", err)
+			return 1
+		}
+		fmt.Println(resp)
+	case "ndi": // NDI output (republish received routes as NDI sources): status | on | off | fps N|auto (multi-line)
+		resp, err := app.SendMulti(strings.TrimSpace("NDI " + strings.Join(args[1:], " ")))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ctl:", err)
+			return 1
+		}
+		fmt.Println(resp)
+	case "route-ndi": // receiving side: show/set a received route's NDI output (<peer> <source> [on|off])
+		if len(args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: rave-mate ctl route-ndi <peer> <source name> [on|off]")
+			return 2
+		}
+		resp, err := app.Send("ROUTE-NDI " + args[1] + " " + strings.Join(args[2:], " "))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "ctl:", err)
 			return 1

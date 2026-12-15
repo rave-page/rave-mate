@@ -539,6 +539,9 @@ type MediaLinkFeature struct {
 	// stable source ID ("spout:<name>"). An explicit Stop PAUSES the entry (kept, destination kept, not
 	// auto-reactivated); only an explicit Forget removes it.
 	RememberedReceives []RememberedReceive `json:"rememberedReceives,omitempty"`
+	// NDIOutput republishes selected received-route destinations as NDI sources (rave-mate-ndi child,
+	// ndioutput.go). Default off; per-route selection is RememberedReceive.NDI.
+	NDIOutput NDIOutputConfig `json:"ndiOutput,omitzero"`
 }
 
 // RememberedReceive is one auto-reactivated remote video source (see MediaLinkFeature).
@@ -570,6 +573,9 @@ type RememberedReceive struct {
 	// identity, peerlink.Succession) while Peer is unreachable. Destination not claimed; cleared when
 	// Peer is seen again. Entry kept (dual-boot safe) until forgotten.
 	SupersededBy string `json:"supersededBy,omitempty"`
+	// NDI: republish this route's destination sender as an NDI source of the same name while
+	// MediaLink.NDIOutput.Enabled (receiving side only; the Spout sender stays). Additive.
+	NDI bool `json:"ndi,omitempty"`
 }
 
 // Stale-entry policy. RememberedStaleAfter: a remembered receive whose peer has not been seen this long

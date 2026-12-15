@@ -2,7 +2,9 @@
 ; Built on Linux CI via makensis. Defines from CI (all optional, defaulted below):
 ;   APP_VERSION APP_BUILD VERSION_4 SRC_EXE OUT_FILE [APP_ICON] [SPOUT_DLL] [OPENVR_DLL]
 ;   [ENC_EXE] [SHELL_EXE] [VFX_EXE]: sidecar exes bundled beside the main exe - the MF encoder,
-;   Zig window, and video-effects children. SHELL_EXE is the DEFAULT window host; omitting it
+;   Zig window, and video-effects children. [NDI_EXE]: NDI(R) output child (rave-mate-ndi; also
+;   embedded in the main exe - the sidecar is its fallback). NDI(R) is a registered trademark of
+;   Vizrt NDI AB. SHELL_EXE is the DEFAULT window host; omitting it
 ;   ships an install that silently uses the in-process Go window instead.
 ; SPOUT_DLL / OPENVR_DLL (optional): paths to SpoutLibrary.dll / openvr_api.dll - bundled beside
 ; the exe. Both are runtime-loaded (LoadLibrary), so a missing DLL only disables that feature;
@@ -89,6 +91,9 @@ Section "Install"
   !ifdef ENC_EXE
     File "/oname=rave-mate-enc.exe" "${ENC_EXE}"    ; per-adapter MF encoder child (zigenc)
   !endif
+  !ifdef NDI_EXE
+    File "/oname=rave-mate-ndi.exe" "${NDI_EXE}"    ; NDI output child (zigndi); NDI runtime = user install
+  !endif
   !ifdef SHELL_EXE
     ; Zig window child (zigui). The DEFAULT window host - it must land beside the exe, which is
     ; where webui.resolveZigShellExe looks; absent, the app degrades to the in-process Go window.
@@ -128,6 +133,7 @@ Section "Uninstall"
   Delete "$INSTDIR\SpoutLibrary.dll"
   Delete "$INSTDIR\openvr_api.dll"
   Delete "$INSTDIR\rave-mate-enc.exe"
+  Delete "$INSTDIR\rave-mate-ndi.exe"
   Delete "$INSTDIR\rave-shell.exe"
   Delete "$INSTDIR\rave-mate-vfx.exe"
   RMDir /r "$INSTDIR\frei0r"

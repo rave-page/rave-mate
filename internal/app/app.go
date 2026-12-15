@@ -68,6 +68,7 @@ import (
 	"rave.page/mate/internal/mocap"
 	"rave.page/mate/internal/module"
 	"rave.page/mate/internal/musiclib"
+	"rave.page/mate/internal/ndiout"
 	"rave.page/mate/internal/netstats"
 	"rave.page/mate/internal/obscontrol"
 	"rave.page/mate/internal/overlayart"
@@ -819,6 +820,9 @@ func run(parent context.Context, serviceMode bool) error {
 	var mediaCtl medialink.MediaControl = mediaRouter
 	var mediaRoutesCtl mediaroute.ReceiveControl
 	var webcamCtl webcam.CamControl
+	// NDI republish set: from config until the remembered-receive wrapper exists (then read under its lock).
+	ndiWants := func() []ndiout.Want { return ndiWantsFrom(cfg.Features.MediaLink) }
+	var ndiPl *ndiPlane
 	if useMediaChild {
 		label, _ := os.Hostname()
 		if label == "" {
@@ -834,6 +838,7 @@ func run(parent context.Context, serviceMode bool) error {
 			SyncPeer:   func() string { mediaCapsMu.Lock(); defer mediaCapsMu.Unlock(); return mediaSyncPeer },
 			SameHost:   func(peer string) bool { return peerIsLocalhost(peerMgr, peer) },
 			MemLimitMB: mediaChildMemMB,
+			NDI:        func() []ndiout.Want { return ndiWants() },
 		})
 		if err != nil {
 			// FAIL CLOSED. The memory-capped child is the ONLY sanctioned home for the frame-churning
@@ -1117,6 +1122,11 @@ func run(parent context.Context, serviceMode bool) error {
 		}
 		mediaRoutesCtl = rr
 		debuglog.Go(log, "receive-resume", func() { runReceiveResume(ctx, rr) })
+		ndiWants = rr.NDIWants
+	}
+	if mediaChild != nil { // NDI output lives in the media child only (frame path isolation)
+		ndiPl = newNDIPlane(func() []ndiout.Want { return ndiWants() }, mediaChild.Media())
+		debuglog.Go(log, "ndi", func() { ndiPl.run(ctx) })
 	}
 	// Remember webcam UVC settings (zoom/exposure/…) per device; restored on the next device open.
 	if webcamCtl != nil {
@@ -2012,7 +2022,7 @@ func run(parent context.Context, serviceMode bool) error {
 	}
 
 	if serviceMode {
-		ctl = &appControl{service: true, log: log, auth: authMgr, cfg: &cfg, mods: mods, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
+		ctl = &appControl{service: true, log: log, auth: authMgr, cfg: &cfg, mods: mods, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, ndi: ndiPl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
 		remotectl.RegisterScreenshot(remoteCtl, ctl)  // peer-driven app/VR-View screenshot (VR works headless)
 		remotectl.RegisterVRDiag(remoteCtl, ctl)      // peer-driven VR input/binding diagnostics
 		remotectl.RegisterPerf(remoteCtl, ctl)        // peer-driven perf diagnosis (remote-perf)
@@ -2151,7 +2161,7 @@ func run(parent context.Context, serviceMode bool) error {
 		perfmon.RegisterProbe("recorder.reconcile", ar.Stats)
 		debuglog.Go(log, "auto-reconcile", func() { ar.Start(ctx) })
 	}
-	ctl = &appControl{log: log, auth: authMgr, cfg: &cfg, mods: mods, ui: u, attach: winAttach, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
+	ctl = &appControl{log: log, auth: authMgr, cfg: &cfg, mods: mods, ui: u, attach: winAttach, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, ndi: ndiPl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
 	ctl.autoUpdOff = autoUpdateOffReason(false)
 	debuglog.Go(log, "update-health", func() { confirmUpdateHealth(ctx, log) })
 	remotectl.RegisterScreenshot(remoteCtl, ctl)  // peer-driven app-window + VR-View screenshot
@@ -2800,6 +2810,7 @@ type appControl struct {
 	mediaCtl    medialink.MediaControl        // route plane control surface (in-proc OR child proxy; ctl routes/media-sources); may be nil
 	mediaCaps   *mediaCaps                    // encode-capability advertisement planner (ctl encoder-scan); may be nil
 	mediaRoutes mediaroute.ReceiveControl     // receive routes + frame shots (ctl frame-shot); may be nil
+	ndi         *ndiPlane                     // NDI output push (ctl ndi / route-ndi kick it); nil without the media child
 	vram        *gpubudget.Budget             // VRAM admission budget (ctl encoder-scan: cap/free/reserve/learned costs); may be nil
 	obs         *featurehost.ObsProxy         // OBS bridge (ctl encoder-scan: live stream/record active); may be nil
 	ableLink    *featurehost.AbletonLinkProxy // Ableton Link bridge (ctl ablelink-status/resync); may be nil

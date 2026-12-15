@@ -134,6 +134,7 @@ jobs:
           cp third_party/spout/bin/SpoutLibrary.dll dist/
           cp internal/vroverlay/sdk/openvr_api.dll dist/
           cp native/zigenc/zig-out/bin/rave-mate-enc.exe dist/ # per-adapter MF encoder child
+          cp native/zigndi/zig-out/bin/rave-mate-ndi.exe dist/ # NDI output child (also embedded)
           cp native/zigui/zig-out/bin/rave-shell.exe dist/     # Zig window child - the DEFAULT UI host
           cp native/zigvfx/zig-out/bin/rave-mate-vfx.exe dist/ # isolated video-editor effects child
           cp -r third_party/frei0r/bin dist/frei0r             # bundled frei0r plugins (+COPYING/SOURCE)
@@ -170,6 +171,7 @@ jobs:
             -DSPOUT_DLL="$PWD/dist/SpoutLibrary.dll" \
             -DOPENVR_DLL="$PWD/dist/openvr_api.dll" \
             -DENC_EXE="$PWD/dist/rave-mate-enc.exe" \
+            -DNDI_EXE="$PWD/dist/rave-mate-ndi.exe" \
             -DSHELL_EXE="$PWD/dist/rave-shell.exe" \
             -DVFX_EXE="$PWD/dist/rave-mate-vfx.exe" \
             -DFREI0R_DIR="$PWD/dist/frei0r" \

@@ -24,6 +24,7 @@ import (
 	"rave.page/mate/internal/config"
 	"rave.page/mate/internal/medialink"
 	"rave.page/mate/internal/mediaroute"
+	"rave.page/mate/internal/ndiout"
 	"rave.page/mate/internal/testcard"
 	"rave.page/mate/internal/webcam"
 )
@@ -44,6 +45,8 @@ type mediaInit struct {
 	// MemLimitMB is the child's job-object RAM cap (0 = uncapped). The child sets its own Go soft
 	// memory limit below it so the GC fights a frame-buffer runaway BEFORE the OS kills the process.
 	MemLimitMB int `json:"memLimitMb,omitempty"`
+	// NDI is the daemon-computed set of destination senders to republish as NDI (rave-mate-ndi).
+	NDI []ndiout.Want `json:"ndi,omitempty"`
 }
 
 // peerSecret is one peer's media AEAD key + the metadata the enc-mode resolver needs. Secret==nil
@@ -64,7 +67,13 @@ const (
 	evMediaAdvert   = "advert"   // no payload - trigger a re-advertise
 	evMediaSrcOff   = "srcOff"   // disabledSources: the full set of user-disabled source ids
 	evMediaBus      = "busDown"  // busEvent: a daemon mesh-bus event forwarded to the child
+	evMediaNDI      = "ndiOut"   // ndiSet: the full wanted NDI republish set (declarative)
 )
+
+// ndiSet replaces the set of destination senders republished as NDI (empty = child stopped).
+type ndiSet struct {
+	Senders []ndiout.Want `json:"senders"`
+}
 
 // disabledSources replaces the set of sources switched off on this machine.
 type disabledSources struct {
@@ -113,6 +122,7 @@ type mediaTelemetry struct {
 	Receives     []mediaroute.Receive           `json:"receives,omitempty"`
 	Cams         []webcam.Instance              `json:"cams,omitempty"`
 	CamRunning   bool                           `json:"camRunning,omitempty"` // local cam live → daemon advertises CapCam
+	NDI          *ndiout.Status                 `json:"ndi,omitempty"`        // rave-mate-ndi supervisor (nil = off, nothing wanted)
 }
 
 // clockOffsetEvent mirrors the child media clock's Now() so the daemon's mediaClock - which the

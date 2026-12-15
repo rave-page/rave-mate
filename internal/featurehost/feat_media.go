@@ -16,6 +16,7 @@ import (
 	"rave.page/mate/internal/mediapipe"
 	"rave.page/mate/internal/mediaroute"
 	"rave.page/mate/internal/mfenc"
+	"rave.page/mate/internal/ndiout"
 	"rave.page/mate/internal/pwcapture"
 	"rave.page/mate/internal/senderkeeper"
 	"rave.page/mate/internal/webcam"
@@ -48,8 +49,9 @@ type mediaFeature struct {
 	cam     *webcam.Manager
 	pw      *pwcapture.Manager // Linux PipeWire video-node capture (no-op where unavailable)
 	secrets *mediaSecretStore
-	vram    *VramBudget      // unified VRAM admission (decode/sender/encode); ctl explainability
-	bench   *gpubench.Runner // throughput micro-benchmark (feeds plan-driven auto); lazy, idle-gated
+	vram    *VramBudget        // unified VRAM admission (decode/sender/encode); ctl explainability
+	bench   *gpubench.Runner   // throughput micro-benchmark (feeds plan-driven auto); lazy, idle-gated
+	ndi     *ndiout.Supervisor // rave-mate-ndi: destination senders republished as NDI (no child when none wanted)
 
 	mu       sync.Mutex
 	mediaCfg config.MediaLinkFeature
@@ -208,6 +210,11 @@ func (f *mediaFeature) Init(params json.RawMessage, rt *Runtime) error {
 	// pipewire is absent (every non-Linux build, and Linux without the shim).
 	f.pw = pwcapture.New(rt.Log, pwcapture.Config{})
 	f.pw.SetRouter(f.router)
+
+	// NDI output: a native child republishes keeper-hosted destination senders (frames never touch Go).
+	// Supervised HERE, beside the routes that own those senders; dies with this child's job.
+	f.ndi = ndiout.New(ndiout.Options{Log: rt.Log})
+	f.ndi.Set(in.NDI)
 	return nil
 }
 
@@ -225,6 +232,7 @@ func (f *mediaFeature) Start(ctx context.Context) error {
 	}
 	_ = f.pw.Start(ctx) // best-effort; Start no-ops (logged) when capture is unavailable
 	f.bridgeUp()
+	go f.ndi.Run(ctx) // returns (child stopped) when ctx ends
 
 	t := time.NewTicker(telemetryEvery)
 	defer t.Stop()
@@ -280,6 +288,11 @@ func (f *mediaFeature) HandleEvent(event string, data json.RawMessage) {
 		var be busEvent
 		if json.Unmarshal(data, &be) == nil {
 			f.injectBus(be)
+		}
+	case evMediaNDI:
+		var ns ndiSet
+		if json.Unmarshal(data, &ns) == nil {
+			f.ndi.Set(ns.Senders)
 		}
 	}
 }
@@ -390,6 +403,10 @@ func (f *mediaFeature) emitTelemetry() {
 		}
 	}
 	proc := f.router.ProcRuntime() // STEP-0: sample the media CHILD's Go runtime pauses here (right process)
+	var ndiSt *ndiout.Status
+	if st := f.ndi.Status(); st.State != ndiout.StateOff || len(st.Senders) > 0 {
+		ndiSt = &st
+	}
 	f.rt.Emit(evMediaTelemetry, mediaTelemetry{
 		Routes:       f.router.Stats(),
 		Proc:         &proc,
@@ -401,6 +418,7 @@ func (f *mediaFeature) emitTelemetry() {
 		Receives:     f.routes.Receives(),
 		Cams:         cams,
 		CamRunning:   camRunning,
+		NDI:          ndiSt,
 	})
 }
 

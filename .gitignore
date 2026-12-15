@@ -42,6 +42,7 @@ rave-mate-debug.log
 !/driver/ravemidi/build/attest/
 internal/mfenc/embedded/*.exe
 internal/senderkeeper/embedded/*.exe
+internal/ndiout/embedded/*.exe
 internal/webui/embedded/*.exe
 internal/webui/embedded/rave-shell
 

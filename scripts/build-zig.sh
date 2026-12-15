@@ -104,6 +104,15 @@ case "$target" in
     mkdir -p "$ROOT/internal/senderkeeper/embedded"
     cp -f zig-out/bin/rave-mate-keeper.exe "$ROOT/internal/senderkeeper/embedded/rave-mate-keeper.exe"
     echo "rave-mate-keeper built + embed-staged ($ver, ${target:-native})"
+    # --- zigndi: Spout -> NDI republisher (native/zigndi -> rave-mate-ndi.exe; config
+    # mediaLink.ndiOutput, default off). NDI runtime is the user's install (loaded at run time).
+    # Embed-staged like the keeper (tag `encembed`): the self-updater swaps only the main exe.
+    cd ../zigndi
+    "$ZIG" build -Drelease ${target:+-Dtarget=$target}
+    ls -la zig-out/bin
+    mkdir -p "$ROOT/internal/ndiout/embedded"
+    cp -f zig-out/bin/rave-mate-ndi.exe "$ROOT/internal/ndiout/embedded/rave-mate-ndi.exe"
+    echo "rave-mate-ndi built + embed-staged ($ver, ${target:-native})"
     cd ../zigenc
     ;;
 esac

@@ -69,6 +69,8 @@ type Control interface {
 	RouteStart(peer, source string) string                   // receiving side: request peer's source (same path as the UI)
 	RouteStop(peer, source string) string                    // receiving side: stop a route by source name, or "all"
 	RouteCap(peer, arg string) string                        // receiving side: show/set a received source's per-source caps
+	RouteNDI(peer, arg string) string                        // receiving side: show/set a received route's NDI output selection
+	NDI(args string) string                                  // NDI output: status | on | off | fps N|auto
 	RouteResume(peer, source string) string                  // receiving side: resume a paused remembered receive
 	RouteForget(peer, source string) string                  // receiving side: forget a remembered receive (route + destination + entry)
 	RemoteScreenshot(nodeID, path string, vr bool) string    // screenshot a paired peer's app window (vr=VR-View) to a local PNG; status line
@@ -507,6 +509,15 @@ func handleConn(conn net.Conn, ctrl Control) {
 			return
 		}
 		fmt.Fprintln(conn, ctrl.RouteCap(peer, arg))
+	case strings.HasPrefix(cmd, "ROUTE-NDI "):
+		peer, arg := cutFirstField(strings.TrimSpace(cmd[len("ROUTE-NDI "):]))
+		if peer == "" || arg == "" {
+			fmt.Fprintln(conn, "usage: ROUTE-NDI <peer> <source> [on|off]")
+			return
+		}
+		fmt.Fprintln(conn, ctrl.RouteNDI(peer, arg))
+	case cmd == "NDI" || strings.HasPrefix(cmd, "NDI "):
+		fmt.Fprint(conn, ctrl.NDI(strings.TrimPrefix(cmd, "NDI"))) // multi-line; read to EOF
 	case strings.HasPrefix(cmd, "ROUTE-STOP "):
 		peer, source := cutFirstField(strings.TrimSpace(cmd[len("ROUTE-STOP "):]))
 		if peer == "" || source == "" {

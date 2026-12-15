@@ -3,6 +3,7 @@
 # zigui:   libraveui.a  (tag zigui)
 # zigvr:   libravevr.a  (tag zigvr)
 # zigenc:  rave-mate-enc.exe (tag encembed)
+# zigndi:  rave-mate-ndi.exe (tag encembed)
 $ErrorActionPreference = "Stop"
 $zig = Get-Command zig -ErrorAction SilentlyContinue
 if (-not $zig) { $zig = Get-Command "$env:LOCALAPPDATA\Microsoft\WinGet\Links\zig.exe" -ErrorAction SilentlyContinue }
@@ -55,6 +56,14 @@ $keeperDst = Join-Path $PSScriptRoot "..\internal\senderkeeper\embedded"
 New-Item -ItemType Directory -Force -Path $keeperDst | Out-Null
 Copy-Item -Force zig-out\bin\rave-mate-keeper.exe (Join-Path $keeperDst "rave-mate-keeper.exe")
 Write-Host "rave-mate-keeper built + embed-staged ($(& $zig.Source version))"
+
+# Spout -> NDI republisher (receive destinations as NDI sources) + go:embed staging (tag encembed).
+Set-Location (Join-Path $PSScriptRoot "..\native\zigndi")
+Build-ZigComponent "zigndi"
+$ndiDst = Join-Path $PSScriptRoot "..\internal\ndiout\embedded"
+New-Item -ItemType Directory -Force -Path $ndiDst | Out-Null
+Copy-Item -Force zig-out\bin\rave-mate-ndi.exe (Join-Path $ndiDst "rave-mate-ndi.exe")
+Write-Host "rave-mate-ndi built + embed-staged ($(& $zig.Source version))"
 
 # rave-mate-vfx effects child exe (native/zigvfx: frei0r host, ISF next; no cgo)
 Set-Location (Join-Path $PSScriptRoot "..\native\zigvfx")

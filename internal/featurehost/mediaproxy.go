@@ -12,6 +12,7 @@ import (
 	"rave.page/mate/internal/logbus"
 	"rave.page/mate/internal/medialink"
 	"rave.page/mate/internal/mediaroute"
+	"rave.page/mate/internal/ndiout"
 	"rave.page/mate/internal/sysexec"
 	"rave.page/mate/internal/webcam"
 )
@@ -45,6 +46,7 @@ type MediaHostDeps struct {
 	SyncPeer    func() string
 	SameHost    func(peer string) bool // same-host guard (peerMgr is daemon-side)
 	MemLimitMB  int                    // >0 caps the child's RAM (kill-on-close job)
+	NDI         func() []ndiout.Want   // NDI republish set (nil = none); re-read on every (re)spawn
 }
 
 // MediaPeerSecret is one connected peer's media AEAD key + the enc-mode metadata the child needs to
@@ -75,6 +77,9 @@ func NewMediaHost(log *logbus.Bus, bus *eventbus.Bus, clock *medialink.SoftwareC
 			enc, dec := deps.Codecs()
 			in := mediaInit{Self: deps.Self, Label: deps.Label, MediaCfg: mcfg, CamCfg: ccfg,
 				Encoders: enc, Decoders: dec, SyncPeer: deps.SyncPeer(), MemLimitMB: deps.MemLimitMB}
+			if deps.NDI != nil {
+				in.NDI = deps.NDI()
+			}
 			for _, ps := range deps.Secrets() {
 				in.Secrets = append(in.Secrets, peerSecret{Node: ps.Node, Secret: ps.Secret, Addr: ps.Addr, EncMode: ps.EncMode})
 			}
@@ -251,6 +256,18 @@ func (p *MediaProxy) ProcRuntime() medialink.ProcRuntimeSnapshot {
 // peer connect/disconnect; the full set is also re-seeded via the spawn snapshot.
 func (p *MediaProxy) PushSecret(node string, secret []byte) {
 	_ = p.h.host.Send(evMediaSecret, peerSecret{Node: node, Secret: secret})
+}
+
+// SetNDI pushes the full NDI republish set to the running child (a respawn re-reads deps.NDI).
+func (p *MediaProxy) SetNDI(w []ndiout.Want) { _ = p.h.host.Send(evMediaNDI, ndiSet{Senders: w}) }
+
+// NDIStatus returns the child's last-mirrored NDI supervisor state (ok=false: media child down or
+// nothing wanted yet).
+func (p *MediaProxy) NDIStatus() (ndiout.Status, bool) {
+	if st := p.h.snap().NDI; st != nil {
+		return *st, true
+	}
+	return ndiout.Status{}, false
 }
 
 var _ medialink.MediaControl = (*MediaProxy)(nil)
