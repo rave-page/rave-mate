@@ -382,6 +382,64 @@ pub const IDXGIAdapter1 = extern struct {
     },
 };
 
+// ── rave-mate frame event (zigenc decode publish -> zigndi NDI send) ──
+// Pure naming helper, shared so both ends derive the SAME kernel object name from a Spout sender name.
+
+/// frame_event_suffix: the decode child signals the named auto-reset event "<sender>_RaveMateFrame"
+/// (session-local namespace, no Global\ prefix) once per frame published into that sender's texture.
+pub const frame_event_suffix = "_RaveMateFrame";
+pub const frame_event_max = 256;
+
+/// frameEventName writes the event's UTF-16 name for a Spout sender: "<sender>_RaveMateFrame" when the
+/// sender name is printable ASCII without '\' (a backslash is a namespace separator in object names)
+/// and short enough; else "RaveMateFrame_<FNV-1a 64 hex of the name bytes>".
+pub fn frameEventName(sender: []const u8, buf: *[frame_event_max:0]u16) [:0]const u16 {
+    var plain = sender.len > 0 and sender.len + frame_event_suffix.len < frame_event_max - 16;
+    if (plain) for (sender) |c| {
+        if (c < 0x20 or c > 0x7e or c == '\\') plain = false;
+    };
+    var n: usize = 0;
+    if (plain) {
+        for (sender) |c| {
+            buf[n] = c;
+            n += 1;
+        }
+        for (frame_event_suffix) |c| {
+            buf[n] = c;
+            n += 1;
+        }
+    } else {
+        var h: u64 = 0xcbf29ce484222325;
+        for (sender) |c| h = (h ^ c) *% 0x100000001b3;
+        const pre = "RaveMateFrame_";
+        for (pre) |c| {
+            buf[n] = c;
+            n += 1;
+        }
+        const hex = "0123456789abcdef";
+        var i: u6 = 60;
+        while (true) : (i -= 4) {
+            buf[n] = hex[@intCast((h >> i) & 0xf)];
+            n += 1;
+            if (i == 0) break;
+        }
+    }
+    buf[n] = 0;
+    return buf[0..n :0];
+}
+
+test "frame event name: plain, backslash/non-ASCII hashed" {
+    var b: [frame_event_max:0]u16 = undefined;
+    const a = frameEventName("rave-mate link Webcam", &b);
+    try std.testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("rave-mate link Webcam_RaveMateFrame"), a);
+    var b2: [frame_event_max:0]u16 = undefined;
+    const h = frameEventName("a\\b", &b2);
+    try std.testing.expectEqual(@as(usize, 14 + 16), h.len);
+    try std.testing.expectEqual(@as(u16, 'R'), h[0]);
+    var b3: [frame_event_max:0]u16 = undefined;
+    try std.testing.expectEqual(@as(usize, 30), frameEventName("caf\xc3\xa9", &b3).len);
+}
+
 test "vtable pads keep the audited slot numbers" {
     // A pad edit that shifts a slot is the one bug this file exists to prevent, and it is invisible
     // at compile time: every slot is the same pointer width. Pin the counts by construction.

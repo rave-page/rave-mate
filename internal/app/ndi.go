@@ -29,7 +29,7 @@ const ndiPushEvery = 2 * time.Second
 func ndiWantsFrom(m config.MediaLinkFeature) []ndiout.Want {
 	var w []ndiout.Want
 	for _, s := range m.NDISenders() {
-		w = append(w, ndiout.Want{Name: mediaroute.SenderName(s.Dest), FPS: s.FPS})
+		w = append(w, ndiout.Want{Name: mediaroute.SenderName(s.Dest), FPS: s.FPS, SrcFPS: s.SrcFPS})
 	}
 	return ndiout.Normalize(w)
 }
@@ -251,8 +251,12 @@ func (c *appControl) ndiStatus(sel ndiSelector) string {
 		}
 		fmt.Fprintln(&b)
 		for _, s := range st.Senders {
-			fmt.Fprintf(&b, "  sender %q: %s %dx%d %.1f fps  sent %d  skipped mutex/nosender %d/%d  connections %d",
-				s.Name, s.State, s.W, s.H, s.FPS, s.Sent, s.SkippedMutex, s.SkippedNoSender, s.Connections)
+			mode := s.Mode
+			if mode == "" {
+				mode = "-"
+			}
+			fmt.Fprintf(&b, "  sender %q: %s (%s) %dx%d %.1f fps (declared %.3f)  sent %d  skipped mutex/nosender %d/%d  connections %d",
+				s.Name, s.State, mode, s.W, s.H, s.FPS, s.DeclaredFPS, s.Sent, s.SkippedMutex, s.SkippedNoSender, s.Connections)
 			if s.Detail != "" {
 				fmt.Fprintf(&b, "  [%s]", s.Detail)
 			}

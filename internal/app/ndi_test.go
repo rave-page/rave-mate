@@ -59,7 +59,7 @@ func TestNDIWantsFollowSelectionAndGlobalSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := rr.NDIWants()
-	if len(w) != 1 || w[0].Name != "rave-mate link Webcam HD Pro Webcam C920" || w[0].FPS != 15 {
+	if len(w) != 1 || w[0].Name != "rave-mate link Webcam HD Pro Webcam C920" || w[0].FPS != 15 || w[0].SrcFPS != 30 {
 		t.Fatalf("wants %+v", w)
 	}
 	if err := rr.SetReceiveNDI(ndiPeer, "nope", true); err == nil {

@@ -31,6 +31,9 @@ extern "kernel32" fn OpenMutexW(u32, i32, [*:0]const u16) callconv(.winapi) ?*an
 extern "kernel32" fn WaitForSingleObject(*anyopaque, u32) callconv(.winapi) u32;
 extern "kernel32" fn ReleaseMutex(*anyopaque) callconv(.winapi) i32;
 extern "kernel32" fn CloseHandle(*anyopaque) callconv(.winapi) i32;
+extern "kernel32" fn CreateEventW(?*anyopaque, i32, i32, [*:0]const u16) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn SetEvent(*anyopaque) callconv(.winapi) i32;
+const d3d = @import("d3d11");
 
 const SYNCHRONIZE: u32 = 0x00100000;
 const MUTEX_MODIFY_STATE: u32 = 1;
@@ -138,6 +141,9 @@ pub const Dec = struct {
     share: u64 = 0,
     kmutex: ?*mf.IDXGIKeyedMutex = null,
     amutex: ?*anyopaque = null,
+    // frame_ev: named auto-reset event "<sender>_RaveMateFrame" (d3d.frameEventName), SetEvent once per
+    // published frame - lets rave-mate-ndi send exactly the frames we publish. null = not created.
+    frame_ev: ?*anyopaque = null,
     flags: u32 = 0,
     // Ownership bits. close() runs on every PARTIAL-open path (errdefer) and a long-lived
     // per-adapter child sees many open/close cycles, so "release exactly what exists" is the only
@@ -405,6 +411,11 @@ pub const Dec = struct {
         } else {
             d.flags |= flag_unsynchronized;
         }
+        // Auto-reset, non-signalled; an existing object (a reader or a prior session holds it) is
+        // returned as-is (ERROR_ALREADY_EXISTS) - same object, so no special case. Failure = no event:
+        // readers fall back to timer pacing, never an open failure.
+        var evb: [d3d.frame_event_max:0]u16 = undefined;
+        d.frame_ev = CreateEventW(null, 0, 0, d3d.frameEventName(dname, &evb).ptr);
     }
 
     // openVideoProcessor builds the VP for decoded-NV12 â†’ destination-format, plus the output view
@@ -865,7 +876,11 @@ pub const Dec = struct {
             const v = if (d.sw) d.publishSoftware(s) else d.publish(s);
             if (!ours) mf.release(s);
             switch (v) {
-                .ok => d.pub_n += 1,
+                .ok => {
+                    d.pub_n += 1;
+                    // The ONLY call added on the publish thread: non-blocking, no allocation.
+                    if (d.frame_ev) |e| _ = SetEvent(e);
+                },
                 .timeout => d.mtx_timeouts += 1, // frame simply not published; never a spin
                 .dead => return -2,
             }
@@ -1204,6 +1219,8 @@ pub const Dec = struct {
         d.kmutex = null;
         if (d.amutex) |m| _ = CloseHandle(m);
         d.amutex = null;
+        if (d.frame_ev) |e| _ = CloseHandle(e);
+        d.frame_ev = null;
         if (d.has_view) mf.release(@as(*mf.IUnk, @ptrCast(@alignCast(d.dst_view))));
         d.has_view = false;
         if (d.has_dst) mf.release(@as(*mf.IUnk, @ptrCast(@alignCast(d.dst_tex))));

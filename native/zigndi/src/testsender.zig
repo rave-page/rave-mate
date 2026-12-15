@@ -3,7 +3,11 @@
 //! quadrants TL red / TR green / BL blue / BR white, centre square grey 128, black square at (0.5,
 //! 0.125). Two frames alternate every tick (the bottom 1/16 toggles black/yellow), so every published
 //! frame differs from the previous one: a receiver counting identical consecutive frames measures
-//! duplicates/drops of the pacing chain. Unregisters on exit.
+//! duplicates/drops of the pacing chain. Rows [13/16, 14/16) carry a 16-bit frame counter (16 cells,
+//! MSB left, white = 1) so --recv-check counts exact duplicates AND drops. Unregisters on exit.
+//! Options: --event creates "<name>_RaveMateFrame" and signals it once per published frame (the
+//! zigenc decode child's protocol); --pause A:B stops publishing AND signalling from second A for B
+//! seconds (a stalled source, "peer up, no source").
 
 const std = @import("std");
 const d3d = @import("d3d11");
@@ -15,6 +19,8 @@ extern "kernel32" fn CreateMutexA(?*anyopaque, i32, [*:0]const u8) callconv(.win
 extern "kernel32" fn WaitForSingleObject(*anyopaque, u32) callconv(.winapi) u32;
 extern "kernel32" fn ReleaseMutex(*anyopaque) callconv(.winapi) i32;
 extern "kernel32" fn CloseHandle(*anyopaque) callconv(.winapi) i32;
+extern "kernel32" fn CreateEventW(?*anyopaque, i32, i32, [*:0]const u16) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn SetEvent(*anyopaque) callconv(.winapi) i32;
 extern "kernel32" fn CreateFileMappingA(*anyopaque, ?*anyopaque, u32, u32, u32, [*:0]const u8) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn MapViewOfFile(*anyopaque, u32, u32, u32, usize) callconv(.winapi) ?[*]u8;
 extern "kernel32" fn UnmapViewOfFile(*const anyopaque) callconv(.winapi) i32;
@@ -50,7 +56,27 @@ pub fn fill(buf: []u8, w: usize, h: usize, alt: bool) void {
     }
 }
 
-pub fn run(name: []const u8, w: u32, h: u32, fps: u32, seconds: u32, out: *std.Io.Writer) u8 {
+pub const seq_cells = 16;
+
+/// seqRows is the counter band [y0, y1) for a frame of height h.
+pub fn seqRows(h: u32) struct { y0: u32, y1: u32 } {
+    return .{ .y0 = h * 13 / 16, .y1 = h * 14 / 16 };
+}
+
+/// fillSeq paints counter n into a BGRA band of width w (rows = buf.len / (w*4)).
+pub fn fillSeq(buf: []u8, w: usize, n: u16) void {
+    const rows = buf.len / (w * 4);
+    for (0..rows) |y| for (0..w) |x| {
+        const cell = x * seq_cells / w;
+        const bit = (n >> @intCast(seq_cells - 1 - cell)) & 1;
+        const v: u8 = if (bit == 1) 255 else 0;
+        buf[(y * w + x) * 4 ..][0..4].* = .{ v, v, v, 255 };
+    };
+}
+
+pub const Opts = struct { event: bool = false, pause_at: u32 = 0, pause_for: u32 = 0 };
+
+pub fn run(name: []const u8, w: u32, h: u32, fps: u32, seconds: u32, opts: Opts, out: *std.Io.Writer) u8 {
     var dev: ?*d3d.ID3D11Device = null;
     var ctx: ?*d3d.ID3D11DeviceContext = null;
     if (d3d.failed(D3D11CreateDevice(null, d3d.D3D_DRIVER_TYPE_HARDWARE, null, d3d.D3D11_CREATE_DEVICE_BGRA_SUPPORT, null, 0, d3d.D3D11_SDK_VERSION, &dev, null, &ctx)) or dev == null) return 10;
@@ -66,6 +92,16 @@ pub fn run(name: []const u8, w: u32, h: u32, fps: u32, seconds: u32, out: *std.I
         if (d3d.failed(D.v.CreateTexture2D(@ptrCast(D), &td, &id, &frames[i])) or frames[i] == null) return 10;
     }
     std.heap.page_allocator.free(pix);
+    const band = seqRows(h);
+    const seq_buf = std.heap.page_allocator.alloc(u8, @as(usize, w) * (band.y1 - band.y0) * 4) catch return 10;
+    defer std.heap.page_allocator.free(seq_buf);
+    const seq_box = d3d.BOX{ .left = 0, .top = band.y0, .front = 0, .right = w, .bottom = band.y1, .back = 1 };
+    var evb: [d3d.frame_event_max:0]u16 = undefined;
+    const frame_ev: ?*anyopaque = if (opts.event) CreateEventW(null, 0, 0, d3d.frameEventName(name, &evb).ptr) else null;
+    if (opts.event and frame_ev == null) return 11;
+    defer if (frame_ev) |e| {
+        _ = CloseHandle(e);
+    };
     td.BindFlags = d3d.D3D11_BIND_SHADER_RESOURCE | d3d.D3D11_BIND_RENDER_TARGET;
     td.MiscFlags = d3d.MISC_SHARED;
     var tex: ?*anyopaque = null;
@@ -94,16 +130,36 @@ pub fn run(name: []const u8, w: u32, h: u32, fps: u32, seconds: u32, out: *std.I
     const listed = keeper.nameListInsert(lv[0 .. si.max_senders * si.name_len], name);
     if (lmx) |m| _ = ReleaseMutex(m);
     if (!listed) return 11;
-    out.print("{{\"ev\":\"test_sender\",\"name\":\"{s}\",\"w\":{d},\"h\":{d},\"fps\":{d},\"share\":{d}}}\n", .{ name, w, h, fps, share }) catch {};
+    out.print("{{\"ev\":\"test_sender\",\"name\":\"{s}\",\"w\":{d},\"h\":{d},\"fps\":{d},\"share\":{d},\"event\":{},\"pause_at\":{d},\"pause_for\":{d}}}\n", .{ name, w, h, fps, share, frame_ev != null, opts.pause_at, opts.pause_for }) catch {};
     out.flush() catch {};
 
     var t = clock.Ticker.init(fps, 1);
     defer t.deinit();
-    const end = clock.nowNs() + @as(u64, seconds) * std.time.ns_per_s;
+    const t0 = clock.nowNs();
+    const end = t0 + @as(u64, seconds) * std.time.ns_per_s;
+    const p0 = t0 + @as(u64, opts.pause_at) * std.time.ns_per_s;
+    const p1 = p0 + @as(u64, opts.pause_for) * std.time.ns_per_s;
     var n: u64 = 0;
     var skipped: u64 = 0;
+    var paused: u64 = 0;
+    var in_pause = false;
     while (seconds == 0 or clock.nowNs() < end) {
         _ = t.wait();
+        const now = clock.nowNs();
+        const pause = opts.pause_for > 0 and now >= p0 and now < p1;
+        if (pause != in_pause) {
+            in_pause = pause;
+            out.print("{{\"ev\":\"test_sender_{s}\",\"frames\":{d}}}\n", .{ if (pause) "pause" else "resume", n }) catch {};
+            out.flush() catch {};
+        }
+        if (pause) {
+            paused += 1;
+            continue;
+        }
+        fillSeq(seq_buf, w, @truncate(n));
+        // Counter into the PRIVATE frame first: the shared texture gets ONE write per frame (a second
+        // write could be read half-landed by another device - legacy shared handles have no fence).
+        C.v.UpdateSubresource(@ptrCast(C), frames[n & 1].?, 0, &seq_box, seq_buf.ptr, w * 4, 0);
         const r = WaitForSingleObject(access, 10);
         if (r != 0 and r != 0x80) {
             skipped += 1;
@@ -112,12 +168,13 @@ pub fn run(name: []const u8, w: u32, h: u32, fps: u32, seconds: u32, out: *std.I
         C.v.CopyResource(@ptrCast(C), tex.?, frames[n & 1].?);
         C.v.Flush(@ptrCast(C));
         _ = ReleaseMutex(access);
+        if (frame_ev) |e| _ = SetEvent(e);
         n += 1;
     }
     if (lmx) |m| _ = WaitForSingleObject(m, 67);
     _ = keeper.nameListRemove(lv[0 .. si.max_senders * si.name_len], name);
     if (lmx) |m| _ = ReleaseMutex(m);
-    out.print("{{\"ev\":\"test_sender_done\",\"frames\":{d},\"skipped\":{d}}}\n", .{ n, skipped }) catch {};
+    out.print("{{\"ev\":\"test_sender_done\",\"frames\":{d},\"skipped\":{d},\"paused_ticks\":{d}}}\n", .{ n, skipped, paused }) catch {};
     out.flush() catch {};
     _ = UnmapViewOfFile(iv);
     _ = CloseHandle(im);

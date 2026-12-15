@@ -22,7 +22,8 @@ type NDISender struct {
 	Peer     string
 	SourceID string
 	Dest     string
-	FPS      int
+	FPS      int // timer-mode pacing rate (fixed, else min(source advert, route cap), else 60)
+	SrcFPS   int // route's nominal (advertised) source fps; 0 = unknown
 }
 
 // NDISenders returns the routes to republish now: none while NDIOutput is disabled; superseded or
@@ -46,7 +47,7 @@ func (m MediaLinkFeature) NDISenders() []NDISender {
 		if fps <= 0 {
 			fps = 60
 		}
-		out = append(out, NDISender{Peer: r.Peer, SourceID: r.SourceID, Dest: r.DestName(), FPS: fps})
+		out = append(out, NDISender{Peer: r.Peer, SourceID: r.SourceID, Dest: r.DestName(), FPS: fps, SrcFPS: max(r.FPS, 0)})
 		if len(out) == NDIOutputMaxSenders {
 			break
 		}

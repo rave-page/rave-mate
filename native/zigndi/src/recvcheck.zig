@@ -47,6 +47,18 @@ pub fn meanBox(p: [*]const u8, stride: usize, w: usize, h: usize, fx: f32, fy: f
     return .{ .r = @as(f32, @floatFromInt(acc[0])) / nf, .g = @as(f32, @floatFromInt(acc[1])) / nf, .b = @as(f32, @floatFromInt(acc[2])) / nf };
 }
 
+/// readSeq decodes the test sender's 16-bit frame counter (testsender.fillSeq band, rows 13/16..14/16).
+pub fn readSeq(p: [*]const u8, stride: usize, w: usize, h: usize) u16 {
+    var n: u16 = 0;
+    const fy: f32 = 13.5 / 16.0;
+    for (0..16) |i| {
+        const fx = (@as(f32, @floatFromInt(i)) + 0.5) / 16.0;
+        const m = meanBox(p, stride, w, h, fx, fy);
+        n = (n << 1) | @intFromBool(m.g > 128);
+    }
+    return n;
+}
+
 fn sparseHash(p: [*]const u8, stride: usize, w: usize, h: usize) u64 {
     var hsh: u64 = 1469598103934665603;
     var y: usize = 0;
@@ -111,8 +123,11 @@ pub fn run(api: ndi.Api, want: []const u8, frames: u32, out: *std.Io.Writer) u8 
     var fr_n: c_int = 0;
     var fr_d: c_int = 0;
     var has_meta = false;
+    var last_seq: u16 = 0;
+    var seq_dups: u32 = 0; // same counter twice in a row = a duplicate frame
+    var seq_dropped: u64 = 0; // counter gaps = frames the chain skipped
     var means: [probes.len]Rgb = undefined;
-    const deadline = clock.nowNs() + 20 * std.time.ns_per_s;
+    const deadline = clock.nowNs() + @max(20 * std.time.ns_per_s, @as(u64, frames) * 200 * std.time.ns_per_ms);
     while (got < frames and clock.nowNs() < deadline) {
         var vf: ndi.VideoFrameV2 = .{};
         const t = api.recv_capture_v2(recv, &vf, null, null, 1000);
@@ -131,6 +146,12 @@ pub fn run(api: ndi.Api, want: []const u8, frames: u32, out: *std.Io.Writer) u8 
         const strip = meanBox(p, st, @intCast(w), @intCast(h), 0.5, 0.985).r > 128;
         if (got > 0 and strip == last_strip) strip_rep += 1;
         last_strip = strip;
+        const sq = readSeq(p, st, @intCast(w), @intCast(h));
+        if (got > 0) {
+            const d = sq -% last_seq;
+            if (d == 0) seq_dups += 1 else seq_dropped += d - 1;
+        }
+        last_seq = sq;
         if (got + 1 == frames or got % 8 == 0) {
             for (probes, 0..) |pr, i| means[i] = meanBox(p, st, @intCast(w), @intCast(h), pr.fx, pr.fy);
         }
@@ -138,7 +159,7 @@ pub fn run(api: ndi.Api, want: []const u8, frames: u32, out: *std.Io.Writer) u8 
     }
     const span_s = @as(f64, @floatFromInt(last_ns - first_ns)) / 1e9;
     const fps = if (got > 1 and span_s > 0) @as(f64, @floatFromInt(got - 1)) / span_s else 0;
-    out.print("{{\"ev\":\"recvcheck\",\"source\":\"{s}\",\"frames\":{d},\"w\":{d},\"h\":{d},\"fourcc\":\"{s}\",\"rate\":\"{d}/{d}\",\"fps\":{d:.2},\"dup_frames\":{d},\"strip_repeats\":{d},\"has_meta\":{}", .{ std.mem.sliceTo(&name_buf, 0), got, w, h, std.mem.asBytes(&fourcc), fr_n, fr_d, fps, dups, strip_rep, has_meta }) catch {};
+    out.print("{{\"ev\":\"recvcheck\",\"source\":\"{s}\",\"frames\":{d},\"w\":{d},\"h\":{d},\"fourcc\":\"{s}\",\"rate\":\"{d}/{d}\",\"fps\":{d:.2},\"dup_frames\":{d},\"strip_repeats\":{d},\"seq_dups\":{d},\"seq_dropped\":{d},\"has_meta\":{}", .{ std.mem.sliceTo(&name_buf, 0), got, w, h, std.mem.asBytes(&fourcc), fr_n, fr_d, fps, dups, strip_rep, seq_dups, seq_dropped, has_meta }) catch {};
     if (got > 0) for (probes, 0..) |pr, i| {
         out.print(",\"{s}\":[{d:.1},{d:.1},{d:.1}]", .{ pr.label, means[i].r, means[i].g, means[i].b }) catch {};
     };
@@ -159,4 +180,16 @@ test "meanBox reads BGRA channel order" {
     const m = meanBox(&px, 32 * 4, 32, 32, 0.5, 0.5);
     try std.testing.expectEqual(@as(f32, 30), m.r);
     try std.testing.expectEqual(@as(f32, 10), m.b);
+}
+
+test "frame counter band round-trips through readSeq" {
+    const ts = @import("testsender.zig");
+    const w = 256;
+    const h = 256; // band 16 rows = the 16x16 probe box
+    var px: [w * h * 4]u8 = @splat(0);
+    const b = ts.seqRows(h);
+    for ([_]u16{ 0, 1, 0x8001, 0xbeef, 0xffff }) |n| {
+        ts.fillSeq(px[b.y0 * w * 4 .. b.y1 * w * 4], w, n);
+        try std.testing.expectEqual(n, readSeq(&px, w * 4, w, h));
+    }
 }

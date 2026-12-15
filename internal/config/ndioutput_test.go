@@ -23,7 +23,7 @@ func TestNDIOutputDefaultOffAndRoundTrip(t *testing.T) {
 		t.Fatalf("enable: %+v", m.NDIOutput)
 	}
 	got := m.NDISenders()
-	if len(got) != 1 || got[0].Dest != "Webcam HD Pro Webcam C920" || got[0].FPS != 15 {
+	if len(got) != 1 || got[0].Dest != "Webcam HD Pro Webcam C920" || got[0].FPS != 15 || got[0].SrcFPS != 30 {
 		t.Fatalf("senders %+v", got)
 	}
 	m.SetNDIOutput(true, 50)

@@ -66,6 +66,20 @@ pub const Ticker = struct {
         t.timer = null;
     }
 
+    /// delay blocks about ns on the ticker's high-resolution timer (sub-ms; plain Sleep is ~1-15 ms).
+    pub fn delay(t: *Ticker, ns: u64) void {
+        if (is_windows) {
+            if (t.timer) |h| {
+                const due: i64 = -@as(i64, @intCast(@max(1, ns / 100)));
+                if (win.SetWaitableTimer(h, &due, 0, null, null, 0) != 0) {
+                    _ = win.WaitForSingleObject(h, 1000);
+                    return;
+                }
+            }
+        }
+        sleepNs(ns);
+    }
+
     /// wait blocks until the next deadline; returns false when the tick was already overdue
     /// by more than 2 periods (the schedule re-anchors to now).
     pub fn wait(t: *Ticker) bool {

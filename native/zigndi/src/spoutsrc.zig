@@ -90,6 +90,8 @@ pub const Source = struct {
     dying: bool = false,
     adapter: [128]u8 = @splat(0),
     adapter_len: usize = 0,
+    /// opens counts generations opened (the caller re-checks the frame event when it changes).
+    opens: u32 = 0,
 
     pub fn init(sender: []const u8, fps: u32) Source {
         var s = Source{ .fps = fps };
@@ -363,6 +365,7 @@ pub const Source = struct {
         s.mapped = .{ false, false };
         s.cur = 1;
         ok = true;
+        s.opens +%= 1;
     }
 
     fn openOnAdapter(s: *Source, share: u32, dev_out: **d3d.ID3D11Device, ctx_out: **d3d.ID3D11DeviceContext, src_out: **anyopaque) OpenError!void {

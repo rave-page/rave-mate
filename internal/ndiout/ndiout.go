@@ -35,6 +35,13 @@ const (
 	exitInit           = 4
 )
 
+// Sender modes + the stalled sender state (child stats).
+const (
+	ModeEvent     = "event"
+	ModeTimer     = "timer"
+	SenderStalled = "stalled"
+)
+
 // Status states.
 const (
 	StateOff            = "off"
@@ -48,10 +55,13 @@ const (
 // ErrUnsupported: no rave-mate-ndi on this OS.
 var ErrUnsupported = errors.New("ndiout: NDI output is Windows-only")
 
-// Want is one sender to republish (Name = Spout sender = NDI source name).
+// Want is one sender to republish (Name = Spout sender = NDI source name). FPS paces timer mode
+// (writer without the frame event); SrcFPS is the route's nominal source fps (0 = unknown), declared
+// as NDI frame rate in event mode when the measured signal rate agrees.
 type Want struct {
-	Name string `json:"name"`
-	FPS  int    `json:"fps"`
+	Name   string `json:"name"`
+	FPS    int    `json:"fps"`
+	SrcFPS int    `json:"src_fps,omitempty"`
 }
 
 // SenderStat is the child's per-sender telemetry (field names = the child's stats line).
@@ -68,6 +78,10 @@ type SenderStat struct {
 	W               int     `json:"w"`
 	H               int     `json:"h"`
 	Detail          string  `json:"detail,omitempty"`
+	// Mode: "event" (one NDI frame per frame the decode child publishes) or "timer" (fixed-rate pacing:
+	// writer without the frame event). State "stalled" = event mode, no frame for 1 s (idle).
+	Mode        string  `json:"mode,omitempty"`
+	DeclaredFPS float64 `json:"declared_fps,omitempty"` // NDI frame rate metadata last sent
 }
 
 // Status is the supervisor's snapshot (mirrored up in media telemetry).
@@ -128,7 +142,8 @@ func New(o Options) *Supervisor {
 		stats: map[string]*SenderStat{}, lastLog: map[string]time.Time{}}
 }
 
-// Normalize dedups by name, drops empty names, clamps fps (0 = 60, max 240), sorts, caps MaxSenders.
+// Normalize dedups by name, drops empty names, clamps fps (0 = 60, max 240) and src fps (0..240),
+// sorts, caps MaxSenders.
 func Normalize(w []Want) []Want {
 	seen := map[string]bool{}
 	out := make([]Want, 0, len(w))
@@ -143,6 +158,7 @@ func Normalize(w []Want) []Want {
 		if x.FPS > 240 {
 			x.FPS = 240
 		}
+		x.SrcFPS = max(0, min(x.SrcFPS, 240))
 		out = append(out, x)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -420,9 +436,9 @@ func (s *Supervisor) handleLine(line []byte, now time.Time) {
 		}
 		s.mu.Unlock()
 		if due {
-			s.info("sender stats", map[string]any{"sender": st.Name, "state": st.State, "sent": st.Sent,
+			s.info("sender stats", map[string]any{"sender": st.Name, "state": st.State, "mode": st.Mode, "sent": st.Sent,
 				"skippedMutex": st.SkippedMutex, "skippedNoSender": st.SkippedNoSender, "connections": st.Connections,
-				"fps": fmt.Sprintf("%.1f", st.FPS), "w": st.W, "h": st.H})
+				"fps": fmt.Sprintf("%.1f", st.FPS), "declaredFps": fmt.Sprintf("%.3f", st.DeclaredFPS), "w": st.W, "h": st.H})
 		}
 	}
 }

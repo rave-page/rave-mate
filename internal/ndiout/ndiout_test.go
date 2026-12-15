@@ -99,8 +99,8 @@ func (s *spawner) last() *fakeProc {
 }
 
 func TestNormalize(t *testing.T) {
-	got := Normalize([]Want{{Name: "b", FPS: 0}, {Name: "a", FPS: 500}, {Name: "b", FPS: 30}, {Name: ""}})
-	if len(got) != 2 || got[0] != (Want{"a", 240}) || got[1] != (Want{"b", 60}) {
+	got := Normalize([]Want{{Name: "b", FPS: 0, SrcFPS: -3}, {Name: "a", FPS: 500, SrcFPS: 1000}, {Name: "b", FPS: 30}, {Name: ""}})
+	if len(got) != 2 || got[0] != (Want{Name: "a", FPS: 240, SrcFPS: 240}) || got[1] != (Want{Name: "b", FPS: 60}) {
 		t.Fatalf("normalize: %+v", got)
 	}
 	many := make([]Want, 20)
@@ -138,13 +138,16 @@ func TestSetSpawnsAndForwardsDeclarativeSet(t *testing.T) {
 		t.Fatalf("first command %+v", c)
 	}
 	f.emit(`{"ev":"ready","proto":1,"ndi":"6.3.2.0","pid":1}`)
-	f.emit(`{"ev":"stats","name":"rave-mate link A","state":"live","sent":120,"skipped_mutex":2,"skipped_nosender":0,"idle":0,"errors":0,"connections":1,"fps":30.0,"w":1280,"h":720}`)
+	f.emit(`{"ev":"stats","name":"rave-mate link A","state":"live","sent":120,"skipped_mutex":2,"skipped_nosender":0,"idle":0,"errors":0,"connections":1,"fps":30.0,"w":1280,"h":720,"mode":"event","declared_fps":29.970}`)
 	f.emit(`{"ev":"stats","name":"ghost","state":"live","sent":1}`) // not wanted: ignored
 	waitFor(t, "stats", func() bool { st := s.Status(); return len(st.Senders) == 1 && st.Senders[0].Sent == 120 })
 	st := s.Status()
-	if st.State != StateRunning || st.Runtime != "6.3.2.0" || st.Senders[0].Connections != 1 || st.Senders[0].SkippedMutex != 2 {
+	if st.State != StateRunning || st.Runtime != "6.3.2.0" || st.Senders[0].Connections != 1 || st.Senders[0].SkippedMutex != 2 ||
+		st.Senders[0].Mode != ModeEvent || st.Senders[0].DeclaredFPS != 29.97 {
 		t.Fatalf("status %+v", st)
 	}
+	f.emit(`{"ev":"stats","name":"rave-mate link A","state":"stalled","sent":120,"mode":"event"}`)
+	waitFor(t, "stalled", func() bool { return s.Status().Senders[0].State == SenderStalled })
 	s.Set([]Want{{Name: "rave-mate link A", FPS: 30}, {Name: "rave-mate link B"}})
 	c = nextCmd(t, f)
 	if c.Op != "set" || len(c.Senders) != 2 {
