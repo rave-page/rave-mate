@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"rave.page/mate/internal/config"
+	"rave.page/mate/internal/peerlink"
+	"rave.page/mate/internal/peers"
 )
 
 func TestCutCapFlags(t *testing.T) {
@@ -110,31 +112,54 @@ func TestResolveRoutePeerIDPrefixVersusName(t *testing.T) {
 	}
 }
 
-// The set-PC case 2026-12-15: `ctl peers` lists "sus" (cze9Zwhb…, connected) and "SUS" (f949Bdt5…,
-// paired, stale identity, same IP). Both hold a "webcam" entry, f949's superseded by cze9. The name
-// ties case-insensitively; narrowing to non-superseded owners resolves to cze9. A source neither
-// holds stays ambiguous with id prefix + name + state listed.
+// The set-PC case 2026-12-15, persisted shape read from the live store + config: cze9… (live,
+// connected) is paired with an EMPTY stored nickname and reports "sus" on its authenticated link;
+// f949… (stale identity, same IP) is paired as "SUS"; f949's entries are superseded by cze9. Build 496
+// resolved `route-ndi sus webcam` to f949 (only stored names counted, so only "SUS" matched).
 func TestResolveRoutePeerSetPCSusTwins(t *testing.T) {
 	const live, stale = "cze9ZwhbT-3MCn00g02_6xvRiGUJUYFhBljPV4hlJiU", "f949Bdt5zxjwBJk88WnlInBntUki9APBNigTQ5e033o"
 	list := []config.RememberedReceive{
-		{Peer: live, SourceID: "pw:spout2pw.VRChat.VRCSender1", Name: "Spout2PW (VRChat): VRCSender1"},
-		{Peer: live, SourceID: "webcam", Name: "Webcam HD Pro Webcam C920"},
-		{Peer: stale, SourceID: "spout:VRCSender1", Name: "VRCSender1", SupersededBy: live},
-		{Peer: stale, SourceID: "webcam", Name: "Webcam HD Pro Webcam C920", SupersededBy: live},
+		{Peer: live, SourceID: "pw:spout2pw.VRChat.VRCSender1", Name: "Spout2PW (VRChat): VRCSender1", NDI: true},
+		{Peer: live, SourceID: "webcam", Name: "Webcam HD Pro Webcam C920", NDI: true},
+		{Peer: stale, SourceID: "spout:VRCSender1", Name: "VRCSender1", Dest: "VRCSender1", SupersededBy: live},
+		{Peer: stale, SourceID: "webcam", Name: "Webcam HD Pro Webcam C920", Dest: "Webcam HD Pro Webcam C920", SupersededBy: live},
 	}
-	peers := map[string]routePeer{live: {Name: "sus", State: "connected"}, stale: {Name: "SUS", State: "paired"}}
-	for _, tok := range []string{"sus", "SUS"} {
-		r, err := resolveRemembered(list, peers, tok, "webcam")
-		if err != nil || r.Peer != live {
-			t.Fatalf("route-ndi %s webcam: %+v %v", tok, r, err)
+	rem := []peers.Peer{{NodeID: live, Nickname: "", Trusted: true}, {NodeID: stale, Nickname: "SUS", Trusted: true}}
+	base := func() map[string]routePeer {
+		return map[string]routePeer{live: {State: "connected"}, stale: {State: "paired"}}
+	}
+	connected := trustedRouteNames(base(), rem, []peerlink.ConnInfo{{NodeID: live, Nickname: "sus", Status: peerlink.StatusConnected, Trusted: true}})
+	storedOnly := trustedRouteNames(base(), rem, nil) // link down / no reported name: only "SUS" matches
+	if connected[live].Name != "sus" || storedOnly[live].Name != "" || storedOnly[stale].Name != "SUS" {
+		t.Fatalf("names: connected %+v stored %+v", connected, storedOnly)
+	}
+	for _, pm := range []map[string]routePeer{connected, storedOnly} {
+		for _, tok := range []string{"sus", "SUS", "f949", stale} { // stale by name OR id follows the supersede link
+			r, err := resolveRemembered(list, pm, tok, "webcam")
+			if err != nil || r.Peer != live || r.SourceID != "webcam" {
+				t.Fatalf("route-ndi %s webcam: %+v %v", tok, r, err)
+			}
 		}
 	}
-	if r, err := resolveRemembered(list, peers, "f949", "webcam"); err != nil || r.Peer != stale {
-		t.Fatalf("stale identity by id prefix: %+v %v", r, err)
+	// spout:VRCSender1 exists only on the stale identity: no silent retarget, error names what the successor has.
+	_, err := resolveRemembered(list, storedOnly, "SUS", "spout:VRCSender1")
+	if err == nil || !strings.Contains(err.Error(), "superseded by cze9ZwhbT-3M…") || !strings.Contains(err.Error(), "has: pw:spout2pw.VRChat.VRCSender1, webcam") {
+		t.Fatalf("successor without the source: %v", err)
 	}
-	_, err := resolveRemembered(list, peers, "sus", "arena")
-	if err == nil || !strings.Contains(err.Error(), `cze9ZwhbT-3M… "sus" (connected)`) || !strings.Contains(err.Error(), `f949Bdt5zxjw… "SUS" (paired)`) {
-		t.Fatalf("no owner: %v", err)
+	// route-forget keeps the stale entry addressable.
+	if r, err := resolveRememberedOpt(list, storedOnly, "f949", "webcam", false); err != nil || r.Peer != stale {
+		t.Fatalf("forget stale: %+v %v", r, err)
+	}
+	// An unpaired / merely connected-untrusted peer's reported name never counts.
+	untrusted := trustedRouteNames(base(), []peers.Peer{{NodeID: stale, Nickname: "SUS", Trusted: true}},
+		[]peerlink.ConnInfo{{NodeID: live, Nickname: "sus", Status: peerlink.StatusConnected}})
+	if untrusted[live].Name != "" {
+		t.Fatalf("untrusted link name used: %+v", untrusted[live])
+	}
+	// A successor that is not paired here is not followed.
+	_, err = resolveRemembered(list, map[string]routePeer{stale: {Name: "SUS", Trusted: true}}, "SUS", "webcam")
+	if err == nil || !strings.Contains(err.Error(), "not a paired peer") {
+		t.Fatalf("unpaired successor: %v", err)
 	}
 }
 

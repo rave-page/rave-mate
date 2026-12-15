@@ -59,7 +59,15 @@ func cutCapFlags(s string) (rest string, kbps, fps capArg, err error) {
 // peer = resolveRoutePeer over routePeers(), name ties narrowed to the peers holding a matching entry
 // (non-superseded first); source matches an exact id, a case-insensitive name, else an unambiguous
 // name substring.
+// A hit superseded by another locally paired node resolves to that node's entry for the same
+// source (identity succession: the stale identity must never be the target - 2026-12-15 `route-ndi
+// sus webcam` hit f949… instead of its successor cze9…); no matching entry there = error.
 func resolveRemembered(list []config.RememberedReceive, peers map[string]routePeer, peerTok, srcTok string) (config.RememberedReceive, error) {
+	return resolveRememberedOpt(list, peers, peerTok, srcTok, true)
+}
+
+// resolveRememberedOpt is resolveRemembered; follow=false keeps a superseded hit (route-forget).
+func resolveRememberedOpt(list []config.RememberedReceive, peers map[string]routePeer, peerTok, srcTok string, follow bool) (config.RememberedReceive, error) {
 	ids := make([]string, 0, len(list))
 	for _, r := range list {
 		ids = append(ids, r.Peer)
@@ -82,6 +90,34 @@ func resolveRemembered(list []config.RememberedReceive, peers map[string]routePe
 	if err != nil {
 		return config.RememberedReceive{}, err
 	}
+	r, err := rememberedSource(list, pid, srcTok)
+	if err != nil || !follow || r.SupersededBy == "" {
+		return r, err
+	}
+	succ := r.SupersededBy
+	if !peers[succ].Trusted {
+		return config.RememberedReceive{}, fmt.Errorf("%s %s is superseded by %s, which is not a paired peer here - use `ctl route-forget` on the stale entry",
+			peerShort(pid), r.SourceID, peerShort(succ))
+	}
+	s, err := rememberedSource(list, succ, srcTok)
+	if err == nil && s.SupersededBy != "" {
+		err = fmt.Errorf("%s %s is superseded too", peerShort(succ), s.SourceID)
+	}
+	if err != nil {
+		var have []string
+		for _, e := range list {
+			if e.Peer == succ && e.SupersededBy == "" {
+				have = append(have, e.SourceID)
+			}
+		}
+		return config.RememberedReceive{}, fmt.Errorf("%s %s is superseded by %s (%s), which holds no received source %q (has: %s)",
+			peerShort(pid), r.SourceID, peerShort(succ), peers[succ].Name, strings.TrimSpace(srcTok), strings.Join(have, ", "))
+	}
+	return s, nil
+}
+
+// rememberedSource picks pid's remembered entry for srcTok: exact id / name, else a unique substring.
+func rememberedSource(list []config.RememberedReceive, pid, srcTok string) (config.RememberedReceive, error) {
 	srcTok = strings.TrimSpace(srcTok)
 	var hits []config.RememberedReceive
 	for _, r := range list {

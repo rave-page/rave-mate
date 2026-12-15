@@ -236,12 +236,17 @@ func matchNode(cands []nodeCand, token string) (id string, ambiguous []nodeCand,
 	return "", ambiguous, false
 }
 
-// routePeer is what a route command may match a peer token against besides its id. Name is the
-// LOCALLY stored nickname of a remembered, SAS-paired (trusted) peer only - never a name a discovered
-// or not-yet-paired remote advertises (identity confusion). State is for the ambiguity listing.
-type routePeer struct{ Name, State string }
+// routePeer is what a route command may match a peer token against besides its id. Name comes
+// only from a remembered, SAS-paired (Trusted) peer: its locally stored nickname, else - stored one
+// empty (2026-12-15 set PC: cze9… paired with "") - the nickname its CURRENT authenticated,
+// trusted connection reports (identity key verified). Never a discovered or unpaired remote's
+// advert (identity confusion). State is for the ambiguity listing.
+type routePeer struct {
+	Name, State string
+	Trusted     bool // remembered + SAS-paired locally
+}
 
-// routePeers builds the route-command peer view: trusted remembered nicknames + `ctl peers` state.
+// routePeers builds the route-command peer view: trusted names (above) + `ctl peers` state.
 func (c *appControl) routePeers() map[string]routePeer {
 	out := map[string]routePeer{}
 	if c == nil || c.peerMgr == nil {
@@ -251,16 +256,33 @@ func (c *appControl) routePeers() map[string]routePeer {
 	if c.disc != nil {
 		disc = c.disc.Peers()
 	}
-	rem := c.peerMgr.Remembered()
-	for _, r := range mergePeers(rem, disc, c.peerMgr.Connections()) {
+	rem, conns := c.peerMgr.Remembered(), c.peerMgr.Connections()
+	for _, r := range mergePeers(rem, disc, conns) {
 		out[r.NodeID] = routePeer{State: r.State}
 	}
-	for _, p := range rem {
-		if p.Trusted && p.Nickname != "" {
-			rp := out[p.NodeID]
-			rp.Name = p.Nickname
-			out[p.NodeID] = rp
+	return trustedRouteNames(out, rem, conns)
+}
+
+// trustedRouteNames fills routePeer.Name/Trusted from trusted remembered peers (stored nickname,
+// else the authenticated connected link's nickname).
+func trustedRouteNames(out map[string]routePeer, rem []peers.Peer, conns []peerlink.ConnInfo) map[string]routePeer {
+	live := map[string]string{}
+	for _, cn := range conns {
+		if cn.Status == peerlink.StatusConnected && cn.Trusted && cn.Nickname != "" {
+			live[cn.NodeID] = cn.Nickname
 		}
+	}
+	for _, p := range rem {
+		if !p.Trusted {
+			continue
+		}
+		rp := out[p.NodeID]
+		rp.Trusted = true
+		rp.Name = p.Nickname
+		if rp.Name == "" {
+			rp.Name = live[p.NodeID]
+		}
+		out[p.NodeID] = rp
 	}
 	return out
 }
@@ -926,7 +948,8 @@ func (c *appControl) routeIntent(peer, source, op string) string {
 	if !ok || c.cfg == nil {
 		return "error: remembered receives unsupported by this media plane"
 	}
-	r, err := resolveRemembered(c.cfg.Features.MediaLink.RememberedReceives, c.routePeers(), peer, source)
+	// forget acts on the entry as addressed: a superseded entry must stay removable.
+	r, err := resolveRememberedOpt(c.cfg.Features.MediaLink.RememberedReceives, c.routePeers(), peer, source, op != "forget")
 	if err != nil {
 		return "error: " + err.Error()
 	}

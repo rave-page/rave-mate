@@ -71,10 +71,12 @@ rave-mate ctl route-ndi <peer> <source> on
 rave-mate ctl ndi on | off | fps <1..240|auto> | status
 ```
 
-`<peer>` = full node id, id prefix or the locally stored nickname of a SAS-paired peer (never an
-advertised name), case-insensitive; exact id wins, an id-prefix hit on one peer + a name hit on
-another is ambiguous. Name ties narrow to the peers owning a matching remembered `<source>`
-(non-superseded first); still ambiguous = error listing id prefix + name + state.
+`<peer>` = full node id, id prefix or the name of a SAS-paired peer: stored nickname, else (stored
+"") the nickname its authenticated trusted connection reports; never a discovered/unpaired advert.
+Case-insensitive; exact id wins, an id-prefix hit on one peer + a name hit on another is ambiguous.
+Name ties narrow to the peers owning a matching remembered `<source>` (non-superseded first); still
+ambiguous = error listing id prefix + name + state. A hit superseded by a paired successor resolves
+to the successor's entry for the same source (none there = error); `route-forget` does not follow.
 
 ## UI (2026-12-15)
 - Peers tab › Receive video: every active receive gets an NDI line under its cap selects: state
