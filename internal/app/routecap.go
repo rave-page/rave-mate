@@ -56,19 +56,16 @@ func cutCapFlags(s string) (rest string, kbps, fps capArg, err error) {
 }
 
 // resolveRemembered resolves (peer token, source token) among the RECEIVED (remembered) sources:
-// source matches an exact id, a case-insensitive name, else an unambiguous name substring.
-func resolveRemembered(list []config.RememberedReceive, peerTok, srcTok string) (config.RememberedReceive, error) {
-	cands := map[string]nodeCand{}
+// peer = id, id prefix or peer name (names = peerNames()); source matches an exact id, a
+// case-insensitive name, else an unambiguous name substring.
+func resolveRemembered(list []config.RememberedReceive, names map[string]string, peerTok, srcTok string) (config.RememberedReceive, error) {
+	ids := make([]string, 0, len(list))
 	for _, r := range list {
-		cands[r.Peer] = nodeCand{ID: r.Peer, Name: r.Peer}
+		ids = append(ids, r.Peer)
 	}
-	nc := make([]nodeCand, 0, len(cands))
-	for _, v := range cands {
-		nc = append(nc, v)
-	}
-	pid, ok := matchNodeID(nc, peerTok)
-	if !ok {
-		return config.RememberedReceive{}, fmt.Errorf("no received source from a peer matching %q (run `ctl routes`)", peerTok)
+	pid, err := resolveRoutePeer(ids, names, peerTok, fmt.Errorf("no received source from a peer matching %q (run `ctl routes`)", peerTok))
+	if err != nil {
+		return config.RememberedReceive{}, err
 	}
 	srcTok = strings.TrimSpace(srcTok)
 	var hits []config.RememberedReceive
@@ -115,7 +112,7 @@ func (c *appControl) RouteCap(peer, arg string) string {
 	if source == "" {
 		return "usage: route-cap <peer> <source> [--kbps N|none] [--fps N|none]"
 	}
-	r, err := resolveRemembered(c.cfg.Features.MediaLink.RememberedReceives, peer, source)
+	r, err := resolveRemembered(c.cfg.Features.MediaLink.RememberedReceives, c.peerNames(), peer, source)
 	if err != nil {
 		return "error: " + err.Error()
 	}

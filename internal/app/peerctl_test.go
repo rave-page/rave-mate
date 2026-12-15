@@ -139,20 +139,20 @@ func TestResolveRemoteSource(t *testing.T) {
 		{Peer: "susNode", Desc: medialink.SourceDesc{ID: "pw:testcard", Name: "testcard", Kind: medialink.KindVideo, Width: 1280, Height: 720}},
 	}
 	// Resolve the source by its exact ID.
-	pid, sid, err := resolveRemoteSource(srcs, "susNode", "pw:spout2pw.VRChat.VRCSender1")
+	pid, sid, err := resolveRemoteSource(srcs, nil, "susNode", "pw:spout2pw.VRChat.VRCSender1")
 	if err != nil || pid != "susNode" || sid != "pw:spout2pw.VRChat.VRCSender1" {
 		t.Fatalf("by id: %v %q %q", err, pid, sid)
 	}
 	// Resolve by case-insensitive exact name.
-	_, sid, err = resolveRemoteSource(srcs, "susNode", "testcard")
+	_, sid, err = resolveRemoteSource(srcs, nil, "susNode", "testcard")
 	if err != nil || sid != "pw:testcard" {
 		t.Fatalf("by name: %v %q", err, sid)
 	}
 	// Unknown peer / source error out.
-	if _, _, err := resolveRemoteSource(srcs, "ghost", "testcard"); err == nil {
+	if _, _, err := resolveRemoteSource(srcs, nil, "ghost", "testcard"); err == nil {
 		t.Error("unknown peer must error")
 	}
-	if _, _, err := resolveRemoteSource(srcs, "susNode", "nope"); err == nil {
+	if _, _, err := resolveRemoteSource(srcs, nil, "susNode", "nope"); err == nil {
 		t.Error("unknown source must error")
 	}
 }

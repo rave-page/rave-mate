@@ -41,19 +41,54 @@ func TestResolveRemembered(t *testing.T) {
 		{Peer: "aaaa1111", SourceID: "webcam:cam", Name: "Logitech C920"},
 		{Peer: "bbbb2222", SourceID: "spout:VRCSender1", Name: "VRCSender1"},
 	}
-	r, err := resolveRemembered(list, "aaaa", "c920")
+	r, err := resolveRemembered(list, nil, "aaaa", "c920")
 	if err != nil || r.SourceID != "webcam:cam" {
 		t.Fatalf("substring: %+v %v", r, err)
 	}
-	r, err = resolveRemembered(list, "bbbb2222", "vrcsender1")
+	r, err = resolveRemembered(list, nil, "bbbb2222", "vrcsender1")
 	if err != nil || r.Peer != "bbbb2222" {
 		t.Fatalf("name: %+v %v", r, err)
 	}
-	if _, err := resolveRemembered(list, "cccc", "x"); err == nil {
+	if _, err := resolveRemembered(list, nil, "cccc", "x"); err == nil {
 		t.Fatal("unknown peer resolved")
 	}
-	if _, err := resolveRemembered(list, "aaaa", "nope"); err == nil {
+	if _, err := resolveRemembered(list, nil, "aaaa", "nope"); err == nil {
 		t.Fatal("unknown source resolved")
+	}
+}
+
+// Route commands accept the peer NAME (as `ctl peers` shows it), case-insensitively, besides the full
+// id and an id prefix; an ambiguous token lists its candidates (`ctl route-ndi sus webcam on` failed).
+func TestResolveRoutePeerByName(t *testing.T) {
+	list := []config.RememberedReceive{
+		{Peer: "8f3a01c2d4e5", SourceID: "webcam:c920", Name: "HD Pro Webcam C920"},
+		{Peer: "77aa00bb11cc", SourceID: "spout:VRCSender1", Name: "VRCSender1"},
+		{Peer: "77ab99887766", SourceID: "spout:Arena", Name: "Arena"},
+	}
+	names := map[string]string{"8f3a01c2d4e5": "sus", "77aa00bb11cc": "lil-biatch", "77ab99887766": "lil-biatch-2"}
+	for _, tc := range []struct{ peer, src, want string }{
+		{"sus", "webcam", "8f3a01c2d4e5"},
+		{"SUS", "webcam", "8f3a01c2d4e5"},            // name, case-insensitive
+		{"8F3A01C2D4E5", "webcam", "8f3a01c2d4e5"},   // full id, case-insensitive
+		{"8f3a", "webcam", "8f3a01c2d4e5"},           // id prefix
+		{"lil-biatch", "vrcsender1", "77aa00bb11cc"}, // exact name beats the "lil-biatch-2" substring
+		{"biatch-2", "arena", "77ab99887766"},        // unambiguous name substring
+	} {
+		r, err := resolveRemembered(list, names, tc.peer, tc.src)
+		if err != nil || r.Peer != tc.want {
+			t.Errorf("%q: got %q err %v, want %q", tc.peer, r.Peer, err, tc.want)
+		}
+	}
+	_, err := resolveRemembered(list, names, "77a", "x") // prefix of two peers
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "lil-biatch (") || !strings.Contains(err.Error(), "lil-biatch-2 (") {
+		t.Fatalf("ambiguous prefix: %v", err)
+	}
+	_, err = resolveRemembered(list, names, "biatch", "x") // substring of two names
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("ambiguous name: %v", err)
+	}
+	if _, err := resolveRemembered(list, names, "ghost", "x"); err == nil || !strings.Contains(err.Error(), "no received source from a peer matching") {
+		t.Fatalf("miss: %v", err)
 	}
 }
 
