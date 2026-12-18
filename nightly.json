@@ -1,13 +1,13 @@
 {
   "version": "nightly-db8c32f",
-  "build": 501,
+  "build": 502,
   "commit": "db8c32f",
-  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-501-20261217-db8c32f.exe",
-  "sha256": "34699eac114c96d79173016880ae2041bd356e81a4e6d20b3ebe1c3b78b7b442",
-  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-501-20261217-db8c32f.exe",
-  "installer_sha256": "0dca37277114d9ff92f8b5a1ffb9db303c8f3902dc177436bf78a1a9a866753f",
-  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-501-20261217-db8c32f",
-  "linux_sha256": "3844664d9e6c97912b26a9e91990d8d35dec0d03005bbedd1ac66fc6204915d4",
+  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-502-20261218-db8c32f.exe",
+  "sha256": "575d98413b4b07d6639889ed096214d6d08d7183f1eaf5470b0a22a09db6d7a0",
+  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-502-20261218-db8c32f.exe",
+  "installer_sha256": "ff673cc155f0170ce51eaee0787d36b153dbb01a5e4a42c43c4161a7bd6c3975",
+  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-502-20261218-db8c32f",
+  "linux_sha256": "06c145176de1a6b87d373bf3645fdf2b50fbe22bbbd8ece177cf05895087636c",
   "assets": [
     {
       "name": "openvr_api.dll",
@@ -25,6 +25,6 @@
       "sha256": "bee3fbafcf518285939df89ac1fb672acf45d25ec6564de8b991f60eaed2f58f"
     }
   ],
-  "released": "2026-12-17T11:30:11Z",
+  "released": "2026-12-18T11:01:35Z",
   "notes": "fix(ctl): route commands follow identity succession; paired link names"
 }
