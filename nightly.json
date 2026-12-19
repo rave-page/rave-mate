@@ -1,13 +1,13 @@
 {
-  "version": "nightly-db8c32f",
-  "build": 503,
-  "commit": "db8c32f",
-  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-503-20261219-db8c32f.exe",
-  "sha256": "406458a7e5fc5b659e508977414d11cf0e488e381aa817e564173a7f62ba6c63",
-  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-503-20261219-db8c32f.exe",
-  "installer_sha256": "ba01474cfd65e56e83518571525887cf4cf8ba88fc5c5007b11d96b9aecf85e9",
-  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-503-20261219-db8c32f",
-  "linux_sha256": "1314d191d28b2750df61ebcecde488eb10b87723ce09d0b96d31844eabf47cc8",
+  "version": "nightly-d17534a",
+  "build": 504,
+  "commit": "d17534a",
+  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-504-20261219-d17534a.exe",
+  "sha256": "16b385b1903df63d28a7668d5b865e1a16daf940a50e7672a2d4552dd83d519b",
+  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-504-20261219-d17534a.exe",
+  "installer_sha256": "21a4e4581cb7d589b552e5a88665410c58a2e463ae3451087530299d6b4c7e40",
+  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-504-20261219-d17534a",
+  "linux_sha256": "9cbf2ac6f2af88d88212012ad8be037295a0d2f638cd96c863ca0196fec77666",
   "assets": [
     {
       "name": "openvr_api.dll",
@@ -25,6 +25,6 @@
       "sha256": "bee3fbafcf518285939df89ac1fb672acf45d25ec6564de8b991f60eaed2f58f"
     }
   ],
-  "released": "2026-12-19T10:35:27Z",
-  "notes": "fix(ctl): route commands follow identity succession; paired link names"
+  "released": "2026-12-19T22:38:58Z",
+  "notes": "fix(webcam): explicit stop survives restart - auto-start skipped until explicit start"
 }
