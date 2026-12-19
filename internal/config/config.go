@@ -1005,6 +1005,7 @@ type WebcamFeature struct {
 	Height    int    `json:"height,omitempty"`    // capture size; 0 = device default
 	FPS       int    `json:"fps,omitempty"`       // capture rate; 0 = device default
 	AutoStart bool   `json:"autoStart,omitempty"` // start capture with the module (crash-recovery rigs)
+	Stopped   bool   `json:"stopped,omitempty"`   // explicit stop (cam.stop): AutoStart skipped until an explicit cam.start
 	// DeviceSettings remembers UVC controls PER DEVICE (dshow name -> prop id -> setting), so
 	// zoom/exposure/pan/tilt/focus/brightness are re-applied whenever that camera is opened again -
 	// on this PC or after a restart. Auto props store value 0 (the device drives the value in auto).

@@ -91,6 +91,9 @@ type Manager struct {
 	taps         map[uint64]chan *medialink.Frame // network-route fan-out (P4)
 	tapSeq       uint64
 	availReason  string // last pushed source unavailability ("" = available)
+	// userStopped = explicit cam.stop intent (execCmd only; teardown/ctx cancel never set it). Skips
+	// AutoStart on later manager starts until cam.start. Seeded from cfg.Stopped (daemon persists it).
+	userStopped bool
 }
 
 // New builds the manager (does nothing until Start).
@@ -101,6 +104,7 @@ func New(log *logbus.Bus, bus *eventbus.Bus, self, label string, cfg func() conf
 	m.getProps = uvcProps
 	m.setProp = uvcSet
 	m.openRoute = m.openLocalRoute
+	m.userStopped = cfg().Stopped // before any status (media child telemetry may read Instances before Start)
 	return m
 }
 
@@ -145,8 +149,13 @@ func (m *Manager) Stop() {
 // runLoop refreshes device/prop state once, optionally auto-starts, then broadcasts status.
 func (m *Manager) runLoop(ctx context.Context) {
 	m.refresh(ctx)
+	m.mu.Lock()
+	stopped := m.userStopped
+	m.mu.Unlock()
 	if c := m.cfg(); c.AutoStart && strings.TrimSpace(c.Device) != "" {
-		if err := m.StartCamera("", 0, 0, 0); err != nil {
+		if stopped {
+			m.log.Info(source, "auto-start skipped - camera was stopped explicitly (start it to resume auto-start)", map[string]any{"device": c.Device})
+		} else if err := m.StartCamera("", 0, 0, 0); err != nil {
 			m.log.Warn(source, "auto-start failed", map[string]any{"error": err.Error()})
 		}
 	}
@@ -678,9 +687,12 @@ func (m *Manager) execCmd(cmd Cmd) {
 	var err error
 	switch cmd.Action {
 	case ActStart:
+		m.setUserStopped(false) // intent "on" even if the start fails
 		err = m.StartCamera(cmd.Device, cmd.W, cmd.H, cmd.FPS)
 	case ActStop:
+		m.setUserStopped(true)
 		m.StopCamera()
+		m.publishStatus() // StopCamera publishes only when a capture was running
 	case ActSet:
 		err = m.SetProp(cmd.Prop, cmd.Value, cmd.Auto)
 	case ActRefresh:
@@ -703,6 +715,13 @@ func (m *Manager) execCmd(cmd Cmd) {
 	}
 }
 
+// setUserStopped records explicit start/stop intent (execCmd only: local UI, tray, remote peers).
+func (m *Manager) setUserStopped(v bool) {
+	m.mu.Lock()
+	m.userStopped = v
+	m.mu.Unlock()
+}
+
 // onStatus records a paired instance's camera status.
 func (m *Manager) onStatus(e eventbus.Event) {
 	if e.Local {
@@ -722,7 +741,7 @@ func (m *Manager) status() Status {
 	c := m.cfg()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	st := Status{ID: m.self, Label: m.label, Enabled: c.Enabled, Running: m.running,
+	st := Status{ID: m.self, Label: m.label, Enabled: c.Enabled, Running: m.running, Stopped: m.userStopped,
 		Device: m.cur.Device, W: m.cur.W, H: m.cur.H, FPS: m.cur.FPS,
 		Err: m.lastErr, Devices: m.devices, Props: m.props}
 	if !m.running {

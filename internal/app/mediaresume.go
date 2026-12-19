@@ -725,24 +725,39 @@ func runWebcamSettingsPersist(ctx context.Context, cam webcam.CamControl, cfg *c
 			return
 		case <-t.C:
 		}
-		for _, inst := range cam.Instances() {
-			if !inst.Local || inst.Device == "" || len(inst.Props) == 0 {
-				continue
+		persistWebcamState(cam.Instances(), cfg, save, log)
+	}
+}
+
+// persistWebcamState is one runWebcamSettingsPersist tick: explicit-stop intent + per-device UVC props
+// of the LOCAL instance into cfg; save only on change.
+func persistWebcamState(insts []webcam.Instance, cfg *config.Config, save func(), log *logbus.Bus) {
+	for _, inst := range insts {
+		if !inst.Local || inst.ID == "" {
+			continue
+		}
+		// Before the props skip: Linux reports no props (UVC control is Windows-only).
+		if inst.Stopped != cfg.Features.Webcam.Stopped {
+			cfg.Features.Webcam.Stopped = inst.Stopped
+			save()
+			log.Info("webcam", "remembered camera stop intent (auto-start skipped while stopped)", map[string]any{"stopped": inst.Stopped})
+		}
+		if inst.Device == "" || len(inst.Props) == 0 {
+			continue
+		}
+		changed := false
+		for _, p := range inst.Props {
+			val := p.Value
+			if p.Auto {
+				val = 0
 			}
-			changed := false
-			for _, p := range inst.Props {
-				val := p.Value
-				if p.Auto {
-					val = 0
-				}
-				if cfg.Features.Webcam.RememberProp(inst.Device, p.ID, val, p.Auto) {
-					changed = true
-				}
+			if cfg.Features.Webcam.RememberProp(inst.Device, p.ID, val, p.Auto) {
+				changed = true
 			}
-			if changed {
-				save()
-				log.Info("webcam", "remembered UVC settings for device", map[string]any{"device": inst.Device})
-			}
+		}
+		if changed {
+			save()
+			log.Info("webcam", "remembered UVC settings for device", map[string]any{"device": inst.Device})
 		}
 	}
 }

@@ -53,7 +53,8 @@ type Status struct {
 	Label   string       `json:"label"` // human label (hostname)
 	Enabled bool         `json:"enabled"`
 	Running bool         `json:"running"`
-	Device  string       `json:"device,omitempty"` // active (or configured) device
+	Stopped bool         `json:"stopped,omitempty"` // explicit-stop intent: AutoStart skipped until cam.start
+	Device  string       `json:"device,omitempty"`  // active (or configured) device
 	W       int          `json:"w,omitempty"`
 	H       int          `json:"h,omitempty"`
 	FPS     int          `json:"fps,omitempty"`
