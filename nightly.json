@@ -1,13 +1,13 @@
 {
-  "version": "nightly-c879ca1",
-  "build": 510,
-  "commit": "c879ca1",
-  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-510-20261224-c879ca1.exe",
-  "sha256": "ac40fccae8218d87d0f949d404057c19b16706c74a5a030e56f73603c6e7e3fc",
-  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-510-20261224-c879ca1.exe",
-  "installer_sha256": "469a6c382a4161d66531813a9c86dc370818274a7c7dd2a263b0a3c2f4fe26c4",
-  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-510-20261224-c879ca1",
-  "linux_sha256": "d38c2db3b811ccbe3854a9cdb1827eadd3175573a2a4fae88aece521244681bd",
+  "version": "nightly-8089ea0",
+  "build": 511,
+  "commit": "8089ea0",
+  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-511-20261224-8089ea0.exe",
+  "sha256": "68412a5072fd7573ed52864d3010e241ac12aa79a38785debf2d5c40ad9bec61",
+  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-511-20261224-8089ea0.exe",
+  "installer_sha256": "4233ccac79da57311676077f8e9be199d161760ad82b2ad2500489535b48ab8b",
+  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-511-20261224-8089ea0",
+  "linux_sha256": "ef6cba767f2cf5efa2eb88ae08b1fee7cc608fbca7897fe4d95e914bb8add600",
   "assets": [
     {
       "name": "openvr_api.dll",
@@ -25,6 +25,6 @@
       "sha256": "bee3fbafcf518285939df89ac1fb672acf45d25ec6564de8b991f60eaed2f58f"
     }
   ],
-  "released": "2026-12-24T12:58:49Z",
-  "notes": "feat: match Setcue bookings locally and across paired desktops"
+  "released": "2026-12-24T23:43:49Z",
+  "notes": "feat(twitch): preview and apply booking-aware stream title presets"
 }
