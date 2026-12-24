@@ -217,7 +217,7 @@ type Manager interface {
 	SkipStep(runID string) error                                // skip the awaiting manual step
 	AbortRun(runID string) error                                // abort the run
 	ProbeSilence(ctx context.Context, path string, thresholdDb, minSilence float64) (SilenceResult, error)
-	ListEvents(ctx context.Context, mtimeISO string, bufferMinutes int) ([]MatchedEvent, error)
+	ListEvents(ctx context.Context, mtimeISO string, bufferMinutes int, allowSetcue bool) ([]MatchedEvent, error)
 	SetBackgroundCredentials(apiBaseURL, token string) // "" clears
 }
 

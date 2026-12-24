@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"rave.page/mate/internal/localmedia"
+	"rave.page/mate/internal/setcue"
 	"rave.page/mate/internal/store"
 	"rave.page/mate/internal/transcode"
 )
@@ -21,10 +22,11 @@ import (
 // functions (testable without a Manager) instead of growing a parameter list nobody can read.
 // The zero engine is legal: every step that needs a dependency checks it and fails closed.
 type engine struct {
-	st      *store.Store
-	w       Worker
-	presets PresetResolver
-	creds   func() (apiBaseURL, token string) // rename-from-event event lookup; nil = none
+	st       *store.Store
+	w        Worker
+	presets  PresetResolver
+	creds    func() (apiBaseURL, token string) // rename-from-event event lookup; nil = none
+	bookings *setcue.Source
 }
 
 // credentials returns the API base+token for rename-from-event ("" = not configured).
@@ -190,8 +192,7 @@ func runChain(ctx context.Context, e engine, log Logger, a Automation, filePath,
 func runStep(ctx context.Context, e engine, act Action, root, orig, current string, surv survivors) (string, error) {
 	switch act.Type {
 	case ActionRename:
-		base, token := e.credentials()
-		target, _, skip, err := planRename(ctx, base, token, act, current)
+		target, _, skip, err := e.planRename(ctx, act, current)
 		if err != nil {
 			return "", err
 		}

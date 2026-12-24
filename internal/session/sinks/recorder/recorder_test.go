@@ -56,6 +56,34 @@ func TestFindByWindow(t *testing.T) {
 	}
 }
 
+func TestBookingNamesOnlyUnnamedSets(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for _, tt := range []struct{ initial, manual, stream, want string }{
+		{"", "", "", "Orbit"},
+		{"Manual", "", "Live", "Manual"},
+		{"", "Edited", "Live", "Edited"},
+		{"", "", "Live", "Live"},
+	} {
+		r := New(logbus.New(64), nil, nil, 10)
+		r.clock = func() time.Time { return now }
+		r.SetBookingTitle(func(at time.Time) string {
+			if !at.Equal(now) {
+				t.Fatal("lookup used wrong recording time")
+			}
+			return "Orbit"
+		})
+		active := r.StartRecording(tt.initial, "")
+		if tt.manual != "" {
+			if err := r.Rename(active.ID, tt.manual); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := r.StartRecording(tt.stream, "stream").Name; got != tt.want {
+			t.Fatalf("%+v got %q", tt, got)
+		}
+	}
+}
+
 func TestRecorderConfirmsAndSwitches(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	r := New(logbus.New(64), nil, nil, 10) // confirm = 10s

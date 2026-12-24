@@ -89,31 +89,50 @@ func (m *Service) commitStepSideEffects(ctx context.Context, rc *runContext, act
 
 // ── rename-from-event ────────────────────────────────────────────────────────
 
-// planRename resolves the new path for a rename-from-event step over current: the file's mtime is
-// matched against the caller's booked rave.page events (±BufferMinutes) and the winner fills the
-// template. Returns (target, matchedEvent, skipMsg, err); matched is nil when no booking matched -
-// the rename still proceeds with noEventSlug placeholders. Shared by both run paths.
-func planRename(ctx context.Context, apiBase, token string, act Action, current string) (string, *MatchedEvent, string, error) {
-	if apiBase == "" || token == "" {
-		return "", nil, "API token not provided - skipping rename-from-event.", nil
+// match shares the same precedence across timestamp lookup, preview and unattended runs.
+func (e engine) match(ctx context.Context, fileMs int64, bufferMinutes int) (*MatchedEvent, error) {
+	if bufferMinutes == 0 {
+		bufferMinutes = defaultBufferMinutes
 	}
+	base, token := e.credentials()
+	events, err := fetchUserEvents(ctx, base, token)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if ev := pickMatchingEvent(events, fileMs, bufferMinutes); ev != nil {
+		return ev, nil
+	}
+	slot, origin := e.bookings.Match(time.UnixMilli(fileMs), bufferMinutes)
+	if origin == "" {
+		return nil, err
+	}
+	start := time.Unix(slot.Start, 0).UTC().Format(time.RFC3339)
+	// No synthetic rave.page ID. Only a real API match has an event identifier.
+	ev := &MatchedEvent{Title: slot.Title, StartsAt: &start}
+	if slot.End != nil {
+		end := time.Unix(*slot.End, 0).UTC().Format(time.RFC3339)
+		ev.EndsAt = &end
+	}
+	return ev, nil
+}
+
+// planRename fills the file template using the winning booking at the recording's mtime.
+func (e engine) planRename(ctx context.Context, act Action, current string) (string, *MatchedEvent, string, error) {
 	fi, err := os.Stat(current)
 	if err != nil {
 		return "", nil, "", fmt.Errorf("cannot stat file: %w", err)
 	}
-	events, err := fetchUserEvents(ctx, apiBase, token)
+	matched, err := e.match(ctx, fi.ModTime().UnixMilli(), act.BufferMinutes)
 	if err != nil {
+		if base, token := e.credentials(); (base == "" || token == "") && ctx.Err() == nil {
+			return "", nil, "API token not provided - skipping rename-from-event.", nil
+		}
 		return "", nil, "", err
-	}
-	buf := act.BufferMinutes
-	if buf == 0 {
-		buf = defaultBufferMinutes
 	}
 	// No booked event in the window is non-fatal: the event/venue tokens fall back to
 	// placeholders so {YYYY-MM-DD}/{originalBasename} templating still renames the file.
 	// Skipping the whole rename here would leave recordings made outside any booking
 	// untouched.
-	matched := pickMatchingEvent(events, fi.ModTime().UnixMilli(), buf)
 	ext := filepath.Ext(current)
 	origBase := strings.TrimSuffix(filepath.Base(current), ext)
 	dateBase := fi.ModTime().UTC()
@@ -126,7 +145,7 @@ func planRename(ctx context.Context, apiBase, token string, act Action, current 
 			}
 		}
 		venueSlug = slugify(deref(matched.VenueName), "venue")
-		eventSlug = slugify(orStr(deref(matched.Slug), matched.Title), matched.ID)
+		eventSlug = slugify(orStr(deref(matched.Slug), matched.Title), orStr(matched.ID, "event"))
 	}
 	tmpl := act.Template
 	if tmpl == "" {
@@ -137,10 +156,14 @@ func planRename(ctx context.Context, apiBase, token string, act Action, current 
 }
 
 func (m *Service) buildRename(ctx context.Context, rc *runContext, act Action) (any, string, string, error) {
-	base, token := m.bgCreds()
-	proposed, matched, skip, err := planRename(ctx, base, token, act, rc.currentPath)
+	proposed, matched, skip, err := m.engine().planRename(ctx, act, rc.currentPath)
 	if err != nil || skip != "" {
 		return nil, "", skip, err
+	}
+	// Rename proposals also reach account-bridge subscribers. Show the proposed
+	// filename as usual, but keep private booking metadata off this stream.
+	if matched != nil && matched.ID == "" {
+		matched = nil
 	}
 	proposal := map[string]any{
 		"kind": "rename", "currentPath": rc.currentPath, "proposedPath": proposed,

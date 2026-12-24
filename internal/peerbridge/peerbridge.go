@@ -98,6 +98,7 @@ type Bridge struct {
 	onMIDI     func(peerNodeID string, payload []byte)
 	onControl  func(peerNodeID string, payload []byte)
 	onBus      func(peerNodeID string, payload []byte)
+	onBookings func(peerNodeID string, payload []byte)
 	onRemoteUI func(peerNodeID string, payload []byte)
 }
 
@@ -127,6 +128,13 @@ func (b *Bridge) SetControlSink(fn func(peerNodeID string, payload []byte)) {
 func (b *Bridge) SetBusSink(fn func(peerNodeID string, payload []byte)) {
 	b.mu.Lock()
 	b.onBus = fn
+	b.mu.Unlock()
+}
+
+// SetBookingSink routes private booking snapshots from paired peers.
+func (b *Bridge) SetBookingSink(fn func(peerNodeID string, payload []byte)) {
+	b.mu.Lock()
+	b.onBookings = fn
 	b.mu.Unlock()
 }
 
@@ -223,6 +231,13 @@ func (b *Bridge) onData(peerNodeID, channel string, payload []byte) {
 	case peerlink.ChanBus:
 		b.mu.Lock()
 		fn := b.onBus
+		b.mu.Unlock()
+		if fn != nil {
+			fn(peerNodeID, payload)
+		}
+	case peerlink.ChanBookings:
+		b.mu.Lock()
+		fn := b.onBookings
 		b.mu.Unlock()
 		if fn != nil {
 			fn(peerNodeID, payload)

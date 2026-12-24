@@ -4,8 +4,25 @@ import (
 	"encoding/json"
 	"testing"
 
+	"rave.page/mate/internal/peerlink"
 	"rave.page/mate/internal/session"
 )
+
+func TestSetcueChannel(t *testing.T) {
+	b := New(nil, nil)
+	var called int
+	b.SetBookingSink(func(id string, payload []byte) {
+		if id != "node" || string(payload) != "test" {
+			t.Fatal("misdirected snapshot")
+		}
+		called++
+	})
+	b.onData("node", peerlink.ChanBus, []byte("test"))
+	b.onData("node", peerlink.ChanBookings, []byte("test"))
+	if called != 1 {
+		t.Fatalf("deliveries %d", called)
+	}
+}
 
 func fv(v any) session.FieldValue { return session.FieldValue{Value: v} }
 

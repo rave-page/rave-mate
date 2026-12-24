@@ -483,7 +483,7 @@ func (f *fakeAuto) AbortRun(string) error                                       
 func (f *fakeAuto) ProbeSilence(context.Context, string, float64, float64) (automation.SilenceResult, error) {
 	return automation.SilenceResult{}, nil
 }
-func (f *fakeAuto) ListEvents(context.Context, string, int) ([]automation.MatchedEvent, error) {
+func (f *fakeAuto) ListEvents(context.Context, string, int, bool) ([]automation.MatchedEvent, error) {
 	return nil, nil
 }
 func (f *fakeAuto) SetBackgroundCredentials(string, string) {}

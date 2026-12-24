@@ -45,11 +45,13 @@ type candidate struct {
 
 // Recorder is a session.Sink plus a control surface (Start/Stop/List/Export) for the UI.
 type Recorder struct {
-	log     *logbus.Bus
-	st      *store.Store
-	lib     *libdb.DB // change-history sink for play events; may be nil
-	confirm time.Duration
-	clock   func() time.Time
+	log          *logbus.Bus
+	st           *store.Store
+	lib          *libdb.DB // change-history sink for play events; may be nil
+	confirm      time.Duration
+	clock        func() time.Time
+	bookingTitle func(time.Time) string
+	autoNamed    bool
 
 	mu            sync.Mutex
 	active        *Recording
@@ -488,6 +490,13 @@ func (r *Recorder) finalizeCurrent(endAt time.Time) {
 
 // ── control surface ──────────────────────────────────────────────────────────
 
+// SetBookingTitle supplies an in-memory lookup for otherwise unnamed recordings.
+func (r *Recorder) SetBookingTitle(lookup func(time.Time) string) {
+	r.mu.Lock()
+	r.bookingTitle = lookup
+	r.mu.Unlock()
+}
+
 // StartRecording begins a recording (idempotent - a second call returns the active one).
 // streamID links it to a live stream when started from the stream lifecycle. Recording is
 // always-on (auto-started by the play state machine); this is for the stream link + naming.
@@ -502,11 +511,22 @@ func (r *Recorder) startLocked(name, streamID string) *Recording {
 	if r.active != nil {
 		if streamID != "" && r.active.StreamID == "" {
 			r.active.StreamID = streamID
+			if name != "" && r.autoNamed {
+				r.active.Name = name
+				r.autoNamed = false
+				r.persistLocked()
+				r.broadcastLocked()
+			}
 		}
 		return r.active.clone()
 	}
 	now := r.clock()
 	r.seq++
+	r.autoNamed = false
+	if name == "" && r.bookingTitle != nil {
+		name = r.bookingTitle(now)
+		r.autoNamed = name != ""
+	}
 	if name == "" {
 		name = "Set " + now.Local().Format("2006-01-02 15:04")
 	}
@@ -520,7 +540,7 @@ func (r *Recorder) startLocked(name, streamID string) *Recording {
 	r.pendingKey = ""
 	r.suppressKey = "" // an explicit start clears any post-stop hold-off
 	r.lastAudibleAt = now
-	r.log.Info(source, "recording started", map[string]any{"id": r.active.ID, "name": name, "streamId": streamID})
+	r.log.Info(source, "recording started", map[string]any{"id": r.active.ID, "streamId": streamID})
 	r.persistLocked()
 	r.broadcastLocked()
 	return r.active.clone()
@@ -675,6 +695,7 @@ func (r *Recorder) Rename(id, name string) error {
 	// queue TAIL, so it flushes after any older queued snapshot for this id (FIFO ⇒ newest wins).
 	r.mu.Lock()
 	if r.active != nil && r.active.ID == id {
+		r.autoNamed = false
 		if r.active.Name == name {
 			r.mu.Unlock()
 			return nil

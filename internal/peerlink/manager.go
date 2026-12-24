@@ -56,6 +56,11 @@ type ConnInfo struct {
 	EncStatus LinkEnc // control-plane wire state (encrypted / authenticated-only reason)
 }
 
+// CanShareBookings reports whether this peer can exchange private slot metadata.
+func (c ConnInfo) CanShareBookings() bool {
+	return c.Status == StatusConnected && c.Trusted && c.EncStatus == LinkEncrypted
+}
+
 // SASRequest is raised to the UI when a pairing needs the user to compare the 6-digit code.
 type SASRequest struct {
 	NodeID   string
@@ -562,14 +567,17 @@ func (m *Manager) onFrame(cs *connState, t string, mp map[string]any) {
 // dispatchData routes an app-level data frame to the registered handler. Ignored unless the
 // connection is fully open (no app data during pairing) and a handler is set.
 func (m *Manager) dispatchData(cs *connState, mp map[string]any) {
+	ch, _ := mp["ch"].(string)
 	m.mu.Lock()
 	fn := m.onData
 	open := cs.info.Status == StatusConnected
+	if ch == ChanBookings {
+		open = cs.info.CanShareBookings() && m.conns[cs.info.NodeID] == cs
+	}
 	m.mu.Unlock()
 	if fn == nil || !open {
 		return
 	}
-	ch, _ := mp["ch"].(string)
 	data, _ := mp["data"].(string)
 	if ch == "" {
 		return
@@ -583,6 +591,9 @@ func (m *Manager) SendTo(nodeID, channel string, payload []byte) error {
 	m.mu.Lock()
 	cs := m.conns[nodeID]
 	open := cs != nil && cs.info.Status == StatusConnected
+	if open && channel == ChanBookings {
+		open = cs.info.CanShareBookings()
+	}
 	m.mu.Unlock()
 	if !open {
 		return nil
@@ -597,7 +608,7 @@ func (m *Manager) Broadcast(channel string, payload []byte) {
 	m.mu.Lock()
 	targets := make([]*connState, 0, len(m.conns))
 	for _, c := range m.conns {
-		if c.info.Status == StatusConnected {
+		if c.info.Status == StatusConnected && (channel != ChanBookings || c.info.CanShareBookings()) {
 			targets = append(targets, c)
 		}
 	}

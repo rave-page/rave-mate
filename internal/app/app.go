@@ -100,6 +100,7 @@ import (
 	"rave.page/mate/internal/session/sources/seratosrc"
 	"rave.page/mate/internal/session/sources/virtualdjsrc"
 	"rave.page/mate/internal/sessionenv"
+	"rave.page/mate/internal/setcue"
 	"rave.page/mate/internal/setfp"
 	"rave.page/mate/internal/shared/auth"
 	"rave.page/mate/internal/shared/selfupdate"
@@ -613,6 +614,8 @@ func run(parent context.Context, serviceMode bool) error {
 		func() bool { return cfg.Features.VideoShare.Enabled },
 	)
 	rec := recorder.New(log, st, lib, cfg.Features.Recorder.ResolvedConfirmSeconds())
+	bookings := setcue.New()
+	rec.SetBookingTitle(bookings.Title)
 	agg.AddSink(rec, func() bool { return cfg.Features.Recorder.Enabled })
 	// Native audio recorder: captures a chosen audio device to FLAC (default), following OBS
 	// record start/stop + manual. Finalized files register as set recordings linked to the
@@ -715,6 +718,19 @@ func run(parent context.Context, serviceMode bool) error {
 	// Bridges live DJ data (now-playing, MIDI, remote control) across the peerlink data
 	// channel by tapping the same session merger the stream publisher + file sink use.
 	peerBridge := peerbridge.New(log, peerMgr)
+	peerBridge.SetBookingSink(bookings.Receive)
+	peerMgr.AddListener(nil, func() {
+		connected := make(map[string]bool)
+		for _, c := range peerMgr.Connections() {
+			if c.CanShareBookings() {
+				connected[c.NodeID] = true
+			}
+		}
+		bookings.Connections(connected)
+	})
+	debuglog.Go(log, "setcue", func() {
+		bookings.Run(ctx, func(payload []byte) { peerMgr.Broadcast(peerlink.ChanBookings, payload) })
+	})
 	// Persisted mesh mode: mirror local MIDI to every connected peer (UI toggle live-applies).
 	peerBridge.SetMIDIMesh(cfg.Features.MIDI.MeshForward)
 	// MIDI bridge: tap local MIDI out to the link (gated by the control context), and apply
@@ -1407,6 +1423,7 @@ func run(parent context.Context, serviceMode bool) error {
 			autoWorker = workers
 		}
 		autoMgr = automation.NewManager(st, autoWorker, presetResolver, log)
+		autoMgr.SetBookings(bookings)
 		autoIface = autoMgr
 	}
 
@@ -2027,7 +2044,7 @@ func run(parent context.Context, serviceMode bool) error {
 	}
 
 	if serviceMode {
-		ctl = &appControl{service: true, log: log, auth: authMgr, cfg: &cfg, mods: mods, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, ndi: ndiPl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
+		ctl = &appControl{bookings: bookings, service: true, log: log, auth: authMgr, cfg: &cfg, mods: mods, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, ndi: ndiPl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
 		remotectl.RegisterScreenshot(remoteCtl, ctl)  // peer-driven app/VR-View screenshot (VR works headless)
 		remotectl.RegisterVRDiag(remoteCtl, ctl)      // peer-driven VR input/binding diagnostics
 		remotectl.RegisterPerf(remoteCtl, ctl)        // peer-driven perf diagnosis (remote-perf)
@@ -2166,7 +2183,7 @@ func run(parent context.Context, serviceMode bool) error {
 		perfmon.RegisterProbe("recorder.reconcile", ar.Stats)
 		debuglog.Go(log, "auto-reconcile", func() { ar.Start(ctx) })
 	}
-	ctl = &appControl{log: log, auth: authMgr, cfg: &cfg, mods: mods, ui: u, attach: winAttach, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, ndi: ndiPl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
+	ctl = &appControl{bookings: bookings, log: log, auth: authMgr, cfg: &cfg, mods: mods, ui: u, attach: winAttach, vrStats: vrPerf, vrOverlay: vrSurf, perfMon: perfMon, peerMgr: peerMgr, disc: disc, remoteCtl: remoteCtl, rec: rec, lib: lib, syncer: syncer, appGroups: appGroups, dmxR: dmxRouter, vrslStream: vrslStream, mocap: mocapSvc, crew: crewSvc, tc: tcSvc, obsControl: obsControl, media: mediaRouter, mediaCtl: mediaCtl, mediaCaps: mediaCapsPlan, mediaRoutes: mediaRoutesCtl, ndi: ndiPl, vram: vramBudget.Budget, obs: obsW, ableLink: linkW, guardDisarm: guardDisarm, workers: workers, quit: cancel}
 	ctl.autoUpdOff = autoUpdateOffReason(false)
 	debuglog.Go(log, "update-health", func() { confirmUpdateHealth(ctx, log) })
 	remotectl.RegisterScreenshot(remoteCtl, ctl)  // peer-driven app-window + VR-View screenshot
@@ -2791,10 +2808,11 @@ type appControl struct {
 	auth        *auth.Manager
 	cfg         *config.Config
 	mods        *module.Manager
-	service     bool                          // headless --service: STATUS mode token (arbitration + Windows takeover key on it)
-	ui          frontend                      // windowed frontend; nil in service mode (an attached window is reached via attach)
-	attach      *uiAttach                     // Linux webview window host (service on-demand / windowed re-attach); nil otherwise
-	rec         *recorder.Recorder            // local recordings (recorded-set upload); may be nil
+	service     bool               // headless --service: STATUS mode token (arbitration + Windows takeover key on it)
+	ui          frontend           // windowed frontend; nil in service mode (an attached window is reached via attach)
+	attach      *uiAttach          // Linux webview window host (service on-demand / windowed re-attach); nil otherwise
+	rec         *recorder.Recorder // local recordings (recorded-set upload); may be nil
+	bookings    *setcue.Source
 	lib         *libdb.DB                     // sync ledgers (upload status); may be nil
 	syncer      *playsync.Syncer              // play-layer backend sync; may be nil
 	vrStats     *vrstats.Collector            // VR perf telemetry snapshot (ctl vrperf); may be nil
@@ -3537,6 +3555,9 @@ func (c *appControl) Status() string {
 	}
 	if c.attach != nil {
 		s += " | " + c.attach.statusToken() + " | " + c.attach.windowToken()
+	}
+	if _, origin := c.bookings.Match(time.Now(), 0); origin != "" {
+		s += " | setcue=" + origin
 	}
 	return s
 }

@@ -7,6 +7,30 @@ Everything for finishing a set lives on the **Publish** tab.
 Records a confirmed-play tracklist from the session hub: a track counts once it's been audible
 for the confirm window (default 30 s - filters teasing/cueing). Export/link from Publish.
 
+## Booking names from Setcue
+
+Enable the Rave-Mate export in Setcue on the PC with your bookings. Rave-Mate checks
+`~/.local/share/setcue/rave-mate.json` in your home directory every ten seconds.
+The file contains up to 256 accepted or listed slots, with a title, start, optional end
+and status. Rave-Mate needs no access to your messages or Setcue database.
+
+An unnamed tracklist takes the title of the slot in progress when recording begins.
+Manual names and stream titles take priority. **Rename from event** checks a recording's
+modification time against rave.page bookings first, then Setcue, including when the
+API is offline. The automation's time buffer applies to files. A slot without an end
+lasts four hours for matching. Exact matches take priority over buffered matches,
+then local slots over peer slots, accepted over listed, and the nearest start wins a tie.
+
+For another PC, update both copies of Rave-Mate and [pair them](multi-pc.md) with
+control encryption enabled. Each PC shares only its own export with all connected,
+trusted, encrypted peers. Received slots stay in memory and disappear on disconnect
+or after three minutes without a refresh. Run `rave-mate ctl status` during a slot
+to check for `setcue=local` or `setcue=peer`.
+
+Disable the export in Setcue to clear that PC's shared slots. Existing recording names
+and filenames stay in place. Review them before sharing or publishing. Anyone with
+access to your recordings or rename previews can see those names.
+
 ## Set capture (Icecast receiver)
 
 rave-mate runs a local Icecast2-compatible receiver: point Traktor's broadcast at it and your

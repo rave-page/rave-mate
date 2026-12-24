@@ -65,10 +65,11 @@ const (
 // Data-channel sub-channels (the "ch" field of a frameData). The payload ("data") is opaque
 // JSON the channel's handler owns.
 const (
-	ChanSession = "session" // now-playing / UnifiedState updates
-	ChanMIDI    = "midi"    // bridged MIDI messages
-	ChanControl = "control" // remote-control commands (control-the-other-PC)
-	ChanBus     = "bus"     // generic pub/sub event bus (twitch, vr, obs.mic, capability ads)
+	ChanSession  = "session" // now-playing / UnifiedState updates
+	ChanMIDI     = "midi"    // bridged MIDI messages
+	ChanControl  = "control" // remote-control commands (control-the-other-PC)
+	ChanBus      = "bus"     // generic pub/sub event bus (twitch, vr, obs.mic, capability ads)
+	ChanBookings = "setcue"  // one-way local booking snapshots, trusted encrypted links only
 	// ChanRemoteUI streams a headless Library-tab session between paired instances: the
 	// controlled side sends its Go-rendered document + eval/patch stream; the controller
 	// sends back page input + media-fetch requests (internal/webui remoteui).

@@ -14,6 +14,7 @@ import (
 
 	"rave.page/mate/internal/debuglog"
 	"rave.page/mate/internal/governor"
+	"rave.page/mate/internal/setcue"
 	"rave.page/mate/internal/store"
 )
 
@@ -21,10 +22,11 @@ import (
 // It implements Manager and runs as a daemon module (Start/Stop). A nil store yields a
 // degraded Service (in-memory only); a nil worker means runs fail at the first media step.
 type Service struct {
-	st      *store.Store
-	w       Worker
-	presets PresetResolver
-	log     Logger
+	st       *store.Store
+	w        Worker
+	presets  PresetResolver
+	log      Logger
+	bookings *setcue.Source
 
 	sched   *Scheduler
 	watcher *Watcher
@@ -77,6 +79,9 @@ func NewManager(st *store.Store, w Worker, presets PresetResolver, log Logger) *
 	m.coord = newCoordinator(defaultMaxHeavyRuns, func() { m.version.Add(1) })
 	return m
 }
+
+// SetBookings connects a read-only local/peer booking source before Start.
+func (m *Service) SetBookings(bookings *setcue.Source) { m.bookings = bookings }
 
 // SetMaxHeavyRuns sets how many heavy (ffmpeg) runs may execute concurrently (MaxHeavyRuns knob;
 // default 1). Rebuilds the coordinator; call before Start.
@@ -166,29 +171,34 @@ func (m *Service) ProbeSilence(ctx context.Context, path string, thresholdDb, mi
 
 // ListEvents matches the caller's booked events against a recording's mtime. An unparseable
 // mtime returns the full involved-events list (web behavior).
-func (m *Service) ListEvents(ctx context.Context, mtimeISO string, bufferMinutes int) ([]MatchedEvent, error) {
+func (m *Service) ListEvents(ctx context.Context, mtimeISO string, bufferMinutes int, allowSetcue bool) ([]MatchedEvent, error) {
+	if fileMs, ok := parseMs(mtimeISO); ok {
+		e := m.engine()
+		if !allowSetcue {
+			e.bookings = nil
+		}
+		ev, err := e.match(ctx, fileMs, bufferMinutes)
+		if err != nil {
+			return nil, err
+		}
+		if ev != nil {
+			return []MatchedEvent{*ev}, nil
+		}
+		return []MatchedEvent{}, nil
+	}
+	// A broad list remains rave.page-only. Never expose a whole private diary to Studio.
 	base, token := m.bgCreds()
 	events, err := fetchUserEvents(ctx, base, token)
 	if err != nil {
 		return nil, err
 	}
-	if bufferMinutes == 0 {
-		bufferMinutes = defaultBufferMinutes
-	}
-	fileMs, ok := parseMs(mtimeISO)
-	if !ok {
-		out := make([]MatchedEvent, 0, len(events))
-		for i := range events {
-			if events[i].idStr() != "" {
-				out = append(out, *toMatched(&events[i]))
-			}
+	out := make([]MatchedEvent, 0, len(events))
+	for i := range events {
+		if events[i].idStr() != "" {
+			out = append(out, *toMatched(&events[i]))
 		}
-		return out, nil
 	}
-	if mev := pickMatchingEvent(events, fileMs, bufferMinutes); mev != nil {
-		return []MatchedEvent{*mev}, nil
-	}
-	return []MatchedEvent{}, nil
+	return out, nil
 }
 
 // Start arms the watcher + scheduler from persisted state (daemon module entry point).
@@ -535,7 +545,7 @@ func (m *Service) CoordConflict(id string) (SweepConflict, bool) {
 // engine bundles the run dependencies both chain paths share, so background/scheduled runs and
 // interactive runs provably take their worker/presets/credentials from one place.
 func (m *Service) engine() engine {
-	return engine{st: m.st, w: m.w, presets: m.presets, creds: m.bgCreds}
+	return engine{st: m.st, w: m.w, presets: m.presets, creds: m.bgCreds, bookings: m.bookings}
 }
 
 func (m *Service) execute(ctx context.Context, a Automation, filePath, trigger string) Run {

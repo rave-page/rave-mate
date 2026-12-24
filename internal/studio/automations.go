@@ -333,7 +333,8 @@ func (s *session) automationsCall(method, reqID string, p map[string]any) {
 		ctx, cancel := s.autoCtx()
 		defer cancel()
 		buf, _ := asInt(p["bufferMinutes"])
-		res, err := autos.ListEvents(ctx, asString(p["mtimeIso"]), buf)
+		// Only the desktop's local Studio can query a private slot by timestamp.
+		res, err := autos.ListEvents(ctx, asString(p["mtimeIso"]), buf, s.transport == TransportLoopback)
 		s.reply(reqID, res, errInternal, err)
 	default:
 		s.sendErr(reqID, errUnknownMethod, "unknown "+method)
