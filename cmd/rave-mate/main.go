@@ -548,7 +548,7 @@ func uiReplyOK(resp string) bool {
 
 func runCtl(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: rave-mate ctl <status|snapshot|logs|show|tab NAME|quit|\n"+
+		fmt.Fprintln(os.Stderr, "usage: rave-mate ctl <status|setcue-check < FILE|snapshot|logs|show|tab NAME|quit|\n"+
 			"                       resize WxH|click LABEL|act ACT [VAL]|tap X Y|drag X Y [X2 Y2]|type TEXT|read LABEL|\n"+
 			"                       set LABEL VALUE|screenshot PATH|screenshot-all DIR|screenshot-region PATH X Y W H|screenshot-vr PATH|\n"+
 			"                       surface-test [on|off|card [WxH@fps]|stats|reset]|\n"+
@@ -569,6 +569,11 @@ func runCtl(args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "setcue-check":
+		if len(args) != 1 || app.CheckSetcue(os.Stdin, os.Stdout) != nil {
+			fmt.Fprintln(os.Stderr, "ctl: Setcue check failed (provide v1 JSON on stdin to a running, updated local app)")
+			return 1
+		}
 	case "show": // Linux: opens the window on THIS desktop session (attach), else raises it
 		resp, err := app.ShowWindow()
 		if err != nil {

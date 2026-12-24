@@ -497,6 +497,17 @@ func (r *Recorder) SetBookingTitle(lookup func(time.Time) string) {
 	r.mu.Unlock()
 }
 
+// PreviewBookingTitle checks the recorder's configured lookup without starting a set.
+func (r *Recorder) PreviewBookingTitle(at time.Time) string {
+	r.mu.Lock()
+	lookup := r.bookingTitle
+	r.mu.Unlock()
+	if lookup == nil {
+		return ""
+	}
+	return lookup(at)
+}
+
 // StartRecording begins a recording (idempotent - a second call returns the active one).
 // streamID links it to a live stream when started from the stream lifecycle. Recording is
 // always-on (auto-started by the play state machine); this is for the stream link + naming.

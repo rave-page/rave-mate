@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"rave.page/mate/internal/localmedia"
+	"rave.page/mate/internal/setcue"
 	"rave.page/mate/internal/store"
 )
 
@@ -91,21 +92,33 @@ func (m *Service) commitStepSideEffects(ctx context.Context, rc *runContext, act
 
 // match shares the same precedence across timestamp lookup, preview and unattended runs.
 func (e engine) match(ctx context.Context, fileMs int64, bufferMinutes int) (*MatchedEvent, error) {
-	if bufferMinutes == 0 {
-		bufferMinutes = defaultBufferMinutes
-	}
 	base, token := e.credentials()
 	events, err := fetchUserEvents(ctx, base, token)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if result, _ := e.matchWithEvents(events, fileMs, bufferMinutes); result != nil {
+		return result, nil
+	}
+	return nil, err
+}
+
+// matchWithEvents also lets a read-only check reuse a single event list for many samples.
+func (e engine) matchWithEvents(events []rawEvent, fileMs int64, bufferMinutes int) (*MatchedEvent, setcue.Event) {
+	if bufferMinutes == 0 {
+		bufferMinutes = defaultBufferMinutes
+	}
 	if ev := pickMatchingEvent(events, fileMs, bufferMinutes); ev != nil {
-		return ev, nil
+		return ev, setcue.Event{}
 	}
 	slot, origin := e.bookings.Match(time.UnixMilli(fileMs), bufferMinutes)
 	if origin == "" {
-		return nil, err
+		return nil, setcue.Event{}
 	}
+	return slotEvent(slot), slot
+}
+
+func slotEvent(slot setcue.Event) *MatchedEvent {
 	start := time.Unix(slot.Start, 0).UTC().Format(time.RFC3339)
 	// No synthetic rave.page ID. Only a real API match has an event identifier.
 	ev := &MatchedEvent{Title: slot.Title, StartsAt: &start}
@@ -113,7 +126,7 @@ func (e engine) match(ctx context.Context, fileMs int64, bufferMinutes int) (*Ma
 		end := time.Unix(*slot.End, 0).UTC().Format(time.RFC3339)
 		ev.EndsAt = &end
 	}
-	return ev, nil
+	return ev
 }
 
 // planRename fills the file template using the winning booking at the recording's mtime.
@@ -129,13 +142,17 @@ func (e engine) planRename(ctx context.Context, act Action, current string) (str
 		}
 		return "", nil, "", err
 	}
+	return renameTarget(current, fi.ModTime(), act, matched), matched, "", nil
+}
+
+func renameTarget(current string, mtime time.Time, act Action, matched *MatchedEvent) string {
 	// No booked event in the window is non-fatal: the event/venue tokens fall back to
 	// placeholders so {YYYY-MM-DD}/{originalBasename} templating still renames the file.
 	// Skipping the whole rename here would leave recordings made outside any booking
 	// untouched.
 	ext := filepath.Ext(current)
 	origBase := strings.TrimSuffix(filepath.Base(current), ext)
-	dateBase := fi.ModTime().UTC()
+	dateBase := mtime.UTC()
 	venueSlug := noEventSlug
 	eventSlug := noEventSlug
 	if matched != nil {
@@ -152,7 +169,7 @@ func (e engine) planRename(ctx context.Context, act Action, current string) (str
 		tmpl = defaultRenameTemplate
 	}
 	newName := applyTemplate(tmpl, dateBase.Format("2006-01-02"), venueSlug, eventSlug, sanitizeBasename(origBase), ext)
-	return filepath.Join(filepath.Dir(current), newName), matched, "", nil
+	return filepath.Join(filepath.Dir(current), newName)
 }
 
 func (m *Service) buildRename(ctx context.Context, rc *runContext, act Action) (any, string, string, error) {

@@ -39,6 +39,7 @@ type Control interface {
 	Quit()
 	SelectTab(name string) (bool, []string) // ok, available names
 	Status() string
+	SetcueCheck(request string) string
 	Snapshot() string                                        // text tree of the rendered UI (empty in service mode)
 	Resize(w, h float32) bool                                // set the window size (viewport); false in service mode
 	Scroll(y float32) bool                                   // scroll the main content pane to y px (webview only); false otherwise
@@ -283,6 +284,13 @@ func handleConn(conn net.Conn, ctrl Control) {
 		ctrl.Quit()
 	case cmd == "STATUS":
 		fmt.Fprintln(conn, ctrl.Status())
+	case strings.HasPrefix(cmd, "SETCUE-CHECK "):
+		addr, ok := conn.RemoteAddr().(*net.TCPAddr)
+		if !ok || !addr.IP.IsLoopback() || len(cmd) > maxCheckBytes {
+			fmt.Fprintln(conn, "error: local booking check only")
+			return
+		}
+		fmt.Fprintln(conn, ctrl.SetcueCheck(strings.TrimPrefix(cmd, "SETCUE-CHECK ")))
 	case cmd == "SNAPSHOT":
 		fmt.Fprint(conn, ctrl.Snapshot()) // multi-line; client reads to EOF (conn close)
 	case strings.HasPrefix(cmd, "CLICK "):
