@@ -92,7 +92,7 @@ const runtimeJS = `(function(){
     // a submit button (no own data-act) inside a form[data-act]: let the native submit fire -
     // preventDefault here would kill it and send the form's act with NO form payload.
     var b = t.closest && t.closest('button');
-    if(el.tagName==='FORM' && b && !b.getAttribute('data-act')) return;
+    if(el.tagName==='FORM' && ((b && !b.getAttribute('data-act')) || el.hasAttribute('data-preview'))) return;
     e.preventDefault();
     send({act: el.getAttribute('data-act'), val: el.getAttribute('data-val')||'', id: __elId(el), mods: mods(e)});
   });
@@ -264,16 +264,21 @@ const runtimeJS = `(function(){
       send({act:'pk-jump', val:k});
     }
   });
+  function formPayload(f){
+    var d={}; new FormData(f).forEach(function(v,k){ d[k]=v; });
+    return JSON.stringify(d);
+  }
   document.addEventListener('input', function(e){
     var el = e.target;
     if(!el || !el.getAttribute) return;
+    var preview=el.form && el.form.getAttribute('data-preview');
+    if(preview) send({act:preview, val:el.name, form:formPayload(el.form)});
     var a = el.getAttribute('data-actinput'); if(!a) return;
     send({act: a, val: el.value||'', id: __elId(el)});
   });
   document.addEventListener('submit', function(e){
     var f = e.target.closest && e.target.closest('form[data-act]'); if(!f) return; e.preventDefault();
-    var d={}; new FormData(f).forEach(function(v,k){ d[k]=v; });
-    send({act: f.getAttribute('data-act'), form: JSON.stringify(d), id: __elId(f)});
+    send({act: f.getAttribute('data-act'), form: formPayload(f), id: __elId(f)});
   });
   // Scroll survival: innerHTML drops every descendant, so a patched list snaps to the top
   // (fx chain re-render on a toggle). Remember scrollTop per id before the swap, restore

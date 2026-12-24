@@ -5,6 +5,7 @@
 package config
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,6 +105,7 @@ const (
 	// v36 added the Mixxx live now-playing source (Mixxx: enabled + optional dbPath): polls
 	// mixxxdb.sqlite set-log/history playlists for the newest played track (master-only; Mixxx's
 	// DB has no per-deck data). Additive, off by default - old configs load unchanged.
+	// Later additive at v36: Twitch autoTitlePresetId and preset IDs. Empty = off.
 	configVersion = 36
 
 	// DefaultMIDIChannels is the out-of-box MIDI-mixer channel/deck count (decks A..D).
@@ -2665,9 +2667,50 @@ func (o VROverlay) ResolvedBgOpacity() float64 {
 // secureseal. Device Code Flow means no client secret. ClientID defaults to the bundled rave-mate
 // app; override only to use your own Twitch application.
 type TwitchFeature struct {
-	Enabled  bool          `json:"enabled"`
-	ClientID string        `json:"clientId"`          // "" = bundled DefaultTwitchClientID
-	Presets  []TitlePreset `json:"presets,omitempty"` // reusable stream-title templates
+	Enabled              bool          `json:"enabled"`
+	ClientID             string        `json:"clientId"`                       // "" = bundled DefaultTwitchClientID
+	Presets              []TitlePreset `json:"presets,omitempty"`              // reusable stream-title templates
+	AutoTitlePresetID    string        `json:"autoTitlePresetId,omitempty"`    // empty = off
+	AutoTitleBroadcaster string        `json:"autoTitleBroadcaster,omitempty"` // local Twitch account that opted in
+}
+
+// AutoTitleIndex resolves a unique selected preset, failing closed after deletion or duplication.
+func (t TwitchFeature) AutoTitleIndex() int {
+	index := -1
+	if t.AutoTitlePresetID != "" {
+		for i, p := range t.Presets {
+			if p.ID == t.AutoTitlePresetID {
+				if index != -1 {
+					return -1
+				}
+				index = i
+			}
+		}
+	}
+	return index
+}
+
+// SelectAutoTitle opts in by stable preset ID, or disables automation with -1.
+func (t *TwitchFeature) SelectAutoTitle(index int, broadcaster ...string) bool {
+	if index == -1 {
+		t.AutoTitlePresetID, t.AutoTitleBroadcaster = "", ""
+		return true
+	}
+	if index < 0 || index >= len(t.Presets) || len(broadcaster) != 1 || broadcaster[0] == "" {
+		return false
+	}
+	p := &t.Presets[index]
+	if p.ID == "" {
+		var id [16]byte
+		_, _ = rand.Read(id[:])
+		p.ID = fmt.Sprintf("%x", id[:])
+	}
+	t.AutoTitlePresetID, t.AutoTitleBroadcaster = p.ID, broadcaster[0]
+	if t.AutoTitleIndex() != index {
+		t.AutoTitlePresetID, t.AutoTitleBroadcaster = "", ""
+		return false
+	}
+	return true
 }
 
 // ResolvedClientID returns the configured client id or the bundled default.
@@ -2847,6 +2890,7 @@ type AccessGroupConfig struct {
 // can keep one preset per genre/venue and just tweak the vars. Template uses {var} placeholders
 // resolved from Vars (e.g. "{genre} set @ {club} - {event}"). GameName optionally sets the category.
 type TitlePreset struct {
+	ID       string            `json:"id,omitempty"`
 	Name     string            `json:"name"`
 	Template string            `json:"template"`
 	Vars     map[string]string `json:"vars,omitempty"`     // last-used variable values

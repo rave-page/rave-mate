@@ -76,9 +76,29 @@ func twFixtures() map[string]twState {
 	populated := base()
 	populated.Obs.Viewers = twViewerState{Cls: "tw-vc tw-vc--live", Text: "1,234 viewers"}
 	populated.Presets.Chips = []uiBtn{
-		{Label: "Techno set", Variant: "outline", Act: "tw-apply:0"},
-		{Label: "Drum & bass", Variant: "outline", Act: "tw-apply:1"},
+		{Label: "Review & apply…", Variant: "outline", Act: "tw-apply:0"},
+		{Label: "Edit", Variant: "outline", Act: "tw-preset-edit:0"},
 	}
+	populated.Presets.Picker = selState{ID: "tw-pick", Label: "Title preset", CurLabel: "Drum & bass", Open: true,
+		Rows: []selRow{{Val: "0", Label: "Drum & bass", Sub: "{genre} from {event}", Cur: true, Badge: "Automatic"},
+			{Val: "1", Label: "Guest", Sub: "Live <{title}>"}}}
+	populated.Presets.Auto = newToggle("Set automatically", "tw-auto:0", true)
+	populated.Presets.Heading = "Title preview · Next slot · Peer Link"
+	populated.Presets.Preview = "Drum & bass from <Orbit> 🎧"
+	populated.Presets.Status = "Automatic · Waiting"
+	populated.Presets.Hint = "Applies when live"
+	edit := base()
+	edit.Presets = twPresetsState{FormAct: "tw-preset-save", Idx: "-1", Hint: "Use {event} & {start}", Heading: "Preview", Preview: "Guest <Live>", Submit: "Save & exit",
+		Fields:   []uiField{newField("Template", "template", "Live at {event} & {genre}", "text")},
+		Defaults: []uiField{newField("{genre}", "var.genre", `<"A&B">`, "text")},
+	}
+	manual := edit
+	manual.Presets.FormAct, manual.Presets.Idx, manual.Presets.Submit = "tw-apply-do", "0", "Set title"
+	manual.Presets.Defaults = nil
+	patch := populated
+	patch.Presets.Fragment = "preview"
+	defaults := edit
+	defaults.Presets.Fragment = "defaults"
 	populated.Feed.Rows = twStamp([]twRow{
 		twDay("2026-07-24"),
 		twChat("dymattic", "color:#08F79B", "opening set in 5",
@@ -172,6 +192,10 @@ func twFixtures() map[string]twState {
 		"empty":       empty,
 		"minimal":     minimal,
 		"populated":   populated,
+		"edit":        edit,
+		"manual":      manual,
+		"preview":     patch,
+		"defaults":    defaults,
 		"escaping":    escaping,
 		"long":        long,
 		"unicode":     unicode,

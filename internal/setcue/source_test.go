@@ -111,3 +111,23 @@ func TestBoundsAndPrecedence(t *testing.T) {
 		t.Fatal("unknown end matched too long")
 	}
 }
+
+func TestCurrentOrNextAcrossLeases(t *testing.T) {
+	s := isolated(t)
+	s.local = []Event{{Title: "Later", Start: 1800000999, Status: "accepted"}}
+	s.Receive("first", []byte(sample))
+	before := time.Unix(1799999000, 0)
+	if got, src := s.CurrentOrNext(before); src != "peer" || got.Title != "Orbit" || s.Title(before) != "" {
+		t.Fatal("earliest future event should only be visible in preview")
+	}
+	if got, src := s.CurrentOrNext(time.Unix(1800000001, 0)); src != "peer" || got.Title != "Orbit" {
+		t.Fatal("active slot should outrank upcoming")
+	}
+	s.Connections(nil)
+	if got, src := s.CurrentOrNext(before); src != "local" || got.Title != "Later" {
+		t.Fatal("dropped peer should disappear")
+	}
+	if _, src := s.CurrentOrNext(time.Unix(1800090000, 0)); src != "" {
+		t.Fatal("ended slot still visible")
+	}
+}

@@ -168,6 +168,15 @@ func (s *Source) Receive(id string, payload []byte) {
 // Match prefers a slot in progress, then local ownership, confirmation and nearest start.
 // Unknown ends use the same four-hour window as rename-from-event.
 func (s *Source) Match(at time.Time, bufferMinutes int) (Event, string) {
+	return s.match(at, bufferMinutes, false)
+}
+
+// CurrentOrNext previews the active slot or the earliest future one across all valid leases.
+func (s *Source) CurrentOrNext(at time.Time) (Event, string) {
+	return s.match(at, 0, true)
+}
+
+func (s *Source) match(at time.Time, bufferMinutes int, preview bool) (Event, string) {
 	if s == nil {
 		return Event{}, ""
 	}
@@ -184,7 +193,7 @@ func (s *Source) Match(at time.Time, bufferMinutes int) (Event, string) {
 			if e.End != nil {
 				end = *e.End * 1000
 			}
-			if when < start-padding || when > end+padding {
+			if (!preview && when < start-padding) || when > end+padding {
 				continue
 			}
 			score := 0
@@ -198,7 +207,11 @@ func (s *Source) Match(at time.Time, bufferMinutes int) (Event, string) {
 				score++
 			}
 			diff := max(when-start, start-when)
-			if source == "" || score > rank || score == rank && (diff < distance || diff == distance && e.Title < best.Title) {
+			better := score > rank || score == rank && (diff < distance || diff == distance && e.Title < best.Title)
+			if preview && when < start && when < best.Start*1000 && diff != distance {
+				better = diff < distance
+			}
+			if source == "" || better {
 				best, source, rank, distance = e, origin, score, diff
 			}
 		}

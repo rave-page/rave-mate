@@ -138,9 +138,7 @@ func (u *UI) twitchCard() fyne.CanvasObject {
 // twitchApplyPresetDialog prompts for the preset's {variables} (live preview) then sets the title.
 func (u *UI) twitchApplyPresetDialog(mgr *featurehost.TwitchProxy, p *config.TitlePreset) {
 	vars := twitch.TemplateVars(p.Template)
-	if p.Vars == nil {
-		p.Vars = map[string]string{}
-	}
+	draft := u.svc.TitleAutomation.Preview(*p).Preset
 	entries := map[string]*widget.Entry{}
 	var items []*widget.FormItem
 	preview := widget.NewLabel("")
@@ -154,7 +152,7 @@ func (u *UI) twitchApplyPresetDialog(mgr *featurehost.TwitchProxy, p *config.Tit
 	}
 	for _, v := range vars {
 		e := newEntry()
-		e.SetText(p.Vars[v])
+		e.SetText(draft.Vars[v])
 		e.OnChanged = func(string) { refresh() }
 		entries[v] = e
 		items = append(items, widget.NewFormItem(v, e))
@@ -170,15 +168,18 @@ func (u *UI) twitchApplyPresetDialog(mgr *featurehost.TwitchProxy, p *config.Tit
 			return
 		}
 		for k, e := range entries {
-			p.Vars[k] = e.Text
+			draft.Vars[k] = e.Text
 		}
-		p.GameName = gameEntry.Text
-		u.saveCfg()
+		draft.GameName = gameEntry.Text
+		if _, err := twitch.ValidateTitle(draft); err != nil {
+			u.Notify("Twitch", err.Error())
+			return
+		}
 		goUI("twitch-title", func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			if err := mgr.ApplyTitlePreset(ctx, *p); err != nil {
-				u.Notify("Twitch", "Title update failed: "+err.Error())
+			if err := mgr.ApplyTitlePreset(ctx, draft); err != nil {
+				u.Notify("Twitch", "Title update failed")
 			} else {
 				u.Notify("Twitch", "Stream title updated")
 			}
@@ -201,6 +202,10 @@ func (u *UI) twitchManagePresetsDialog(onChange func()) {
 				u.twitchEditPresetDialog(p, func() { rebuild(); onChange() })
 			})
 			del := widget.NewButtonWithIcon("", theme.DeleteIcon(), func() {
+				if f.AutoTitleIndex() == i {
+					f.SelectAutoTitle(-1)
+					u.svc.TitleAutomation.Configure(*f)
+				}
 				f.Presets = append(f.Presets[:i], f.Presets[i+1:]...)
 				u.saveCfg()
 				rebuild()
@@ -246,6 +251,11 @@ func (u *UI) twitchEditPresetDialog(p *config.TitlePreset, onSave func()) {
 	d := dialog.NewCustomConfirm("Edit preset", "Save", "Cancel", content, func(ok bool) {
 		if !ok {
 			return
+		}
+		f := &u.svc.Cfg.Features.Twitch
+		if p.ID != "" && f.AutoTitlePresetID == p.ID {
+			f.SelectAutoTitle(-1)
+			u.svc.TitleAutomation.Configure(*f)
 		}
 		p.Name, p.Template, p.GameName = name.Text, tmpl.Text, game.Text
 		u.saveCfg()

@@ -41,7 +41,7 @@ const libviews = @import("libviews.zig");
 const libremote = @import("libremote.zig");
 const pickbrowse = @import("pickbrowse.zig");
 
-pub const schema_hash: u32 = 0x61cd9bbc;
+pub const schema_hash: u32 = 0x5726c87c;
 pub const msg_ag_state: u16 = 1; // App Groups tab (full view + the #appgroups-body fragment share this state)
 pub const msg_logs_state: u16 = 2; // Logs tab (full view)
 pub const msg_logs_lines: u16 = 3; // #log-view inner fragment (filter change + ~1 Hz tick)
@@ -87,7 +87,7 @@ pub const msg_ui_status: u16 = 48; // one #ovl-st-<kind> status fragment (patche
 pub const msg_ovl_strip: u16 = 49; // #ovl-strip fragment (outputs summary)
 pub const msg_tw_state: u16 = 50; // Twitch tab (full view)
 pub const msg_tw_obs: u16 = 51; // #twitch-obs fragment (viewer count + cockpit)
-pub const msg_tw_presets: u16 = 52; // #twitch-presets fragment (title-preset chip strip)
+pub const msg_tw_presets: u16 = 52; // #twitch-presets picker, editor and title preview
 pub const msg_tw_feed: u16 = 53; // #twitch-feed inner fragment (patched on every chat/alert event)
 pub const msg_midi_active: u16 = 54; // #midi-active status line (~1 Hz patch target)
 pub const msg_midi_mon_lines: u16 = 55; // #midi-monitor inner rows (~1 Hz patch target)
@@ -2696,6 +2696,18 @@ pub fn decodeTwPresets(r: *wire.Reader, out: *twitch.Presets) wire.Error!void {
         2 => out.empty = try r.str(t),
         3 => out.manage = try r.str(t),
         4 => out.add = try r.str(t),
+        5 => out.picker = try r.sub(c.Select, decodeSelState, t),
+        6 => out.auto = try r.sub(c.Toggle, decodeUiToggle, t),
+        7 => out.hint = try r.str(t),
+        8 => out.heading = try r.str(t),
+        9 => out.preview = try r.str(t),
+        10 => out.status = try r.str(t),
+        11 => out.formAct = try r.str(t),
+        12 => out.idx = try r.str(t),
+        13 => out.fields = try r.list(c.Field, decodeUiField, t),
+        14 => out.defaults = try r.list(c.Field, decodeUiField, t),
+        15 => out.submit = try r.str(t),
+        16 => out.fragment = try r.str(t),
         else => try r.skip(t),
     };
 }

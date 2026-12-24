@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"time"
 
 	"rave.page/mate/internal/config"
 	"rave.page/mate/internal/twitch"
@@ -35,6 +36,11 @@ type twitchSendReq struct {
 type twitchTitleReq struct {
 	Title  string `json:"title"`
 	GameID string `json:"gameId,omitempty"`
+}
+
+type twitchAutoTitleReq struct {
+	Broadcaster string             `json:"broadcaster"`
+	Preset      config.TitlePreset `json:"preset"`
 }
 
 type twitchSearchReq struct {
@@ -141,6 +147,15 @@ func (f *twitchFeature) Handle(ctx context.Context, method string, params json.R
 			return nil, err
 		}
 		return nil, f.mgr.ApplyTitlePreset(ctx, p)
+	case "title.auto":
+		var req twitchAutoTitleReq
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, err
+		}
+		// Parent IPC cancellation does not propagate to a running worker request.
+		ctx, cancel := context.WithTimeout(ctx, 9*time.Second)
+		defer cancel()
+		return nil, f.mgr.ApplyTitleFor(ctx, req.Broadcaster, req.Preset)
 	case "title.set":
 		var req twitchTitleReq
 		if err := json.Unmarshal(params, &req); err != nil {

@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"slices"
 	"time"
 
 	"rave.page/mate/internal/eventbus"
@@ -12,6 +15,43 @@ import (
 	"rave.page/mate/internal/remotectl"
 	"rave.page/mate/internal/twitch"
 )
+
+// titleClaim elects one armed PC per Twitch stream. A late joiner defers to the incumbent.
+// Simultaneous claims wait a poll and break ties by node ID. Ignore stale capability records.
+func titleClaim(bus *eventbus.Bus, self string, connected func() []peerfed.Peer) func(string) string {
+	var advertised string
+	return func(streamID string) string {
+		var capability string
+		if streamID != "" {
+			// Capabilities are logged. Never put a Twitch identity, title or booking in them.
+			digest := sha256.Sum256([]byte(streamID))
+			capability = fmt.Sprintf("twitch.title.%x", digest[:12])
+		}
+		if advertised != "" && capability != advertised {
+			bus.RemoveCap(advertised)
+			advertised = ""
+		}
+		if capability == "" {
+			return ""
+		}
+		owners := bus.Owners(capability)
+		for _, peer := range connected() {
+			if (advertised == "" || peer.NodeID < self) && slices.Contains(owners, peer.NodeID) {
+				if advertised != "" {
+					bus.RemoveCap(advertised)
+					advertised = ""
+				}
+				return "peer_active"
+			}
+		}
+		if advertised == "" {
+			advertised = capability
+			bus.AddCap(capability)
+			return "waiting"
+		}
+		return ""
+	}
+}
 
 // runTwitchFederationWatcher arms/disarms Twitch federation on the proxy: with no LOCAL
 // session, the first paired instance advertising the twitch capability (and confirming a live

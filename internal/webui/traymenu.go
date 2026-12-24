@@ -88,14 +88,22 @@ func TrayItems(svc ui.Services, notify func(title, body string), editPreset func
 			sub.Children = append(sub.Children, tray.Item{Label: preset.Name, OnClick: func() {
 				// A template with {variables} needs their values checked first: open the window
 				// on the preset's apply dialog instead of sending last time's values blind.
-				if editPreset != nil && len(twitch.TemplateVars(preset.Template)) > 0 {
-					editPreset(idx)
+				if len(twitch.TemplateVars(preset.Template)) > 0 {
+					if editPreset != nil {
+						editPreset(idx)
+					} else {
+						notify(i18n.T("tray.twitchTitle"), i18n.T("twitch.preset.openApp"))
+					}
+					return
+				}
+				if _, err := twitch.ValidateTitle(preset); err != nil {
+					notify(i18n.T("tray.twitchTitle"), titleError(err))
 					return
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), trayActionTimeout)
 				defer cancel()
 				if err := svc.Twitch.ApplyTitlePreset(ctx, preset); err != nil {
-					notify(i18n.T("twitch.toast.titleUpdateFailed"), err.Error())
+					notify(i18n.T("tray.twitchTitle"), i18n.T("twitch.preset.failed"))
 					return
 				}
 				notify(i18n.T("twitch.toast.titleUpdated"), preset.Name)

@@ -1857,6 +1857,10 @@ func (u *UI) applyToggle(id string, on bool) {
 		refresh()
 		u.toast(t.label + onOff(on))
 		u.saveCfgBG("toggle:"+id, func() {
+			if id == "twitch" {
+				// Re-read the current selection on the serial config owner.
+				u.enqueueAct(actMsg{Act: "tw-refresh"})
+			}
 			if t.module != "" && u.svc.Modules != nil {
 				u.svc.Modules.SetEnabled(t.module, on)
 			}

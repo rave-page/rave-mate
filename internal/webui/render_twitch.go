@@ -74,12 +74,24 @@ type twObsState struct {
 	Cockpit string        `json:"cockpit"` // RAW: render_live.go cockpitHTML output
 }
 
-// twPresetsState is the #twitch-presets fragment (one chip per title preset).
+// twPresetsState is shared by the picker, its live preview, and the two preset forms.
 type twPresetsState struct {
-	Chips  []uiBtn `json:"chips"`
-	Empty  string  `json:"empty"` // shown instead of chips when there are none
-	Manage string  `json:"manage"`
-	Add    string  `json:"add"`
+	Chips    []uiBtn   `json:"chips,omitempty"`
+	Empty    string    `json:"empty"`  // shown instead of chips when there are none
+	Manage   string    `json:"manage"` // reserved on wire
+	Add      string    `json:"add"`
+	Picker   selState  `json:"picker"`
+	Auto     uiToggle  `json:"auto"`
+	Hint     string    `json:"hint"`
+	Heading  string    `json:"heading"`
+	Preview  string    `json:"preview"`
+	Status   string    `json:"status"`
+	FormAct  string    `json:"formAct"`
+	Idx      string    `json:"idx"`
+	Fields   []uiField `json:"fields,omitempty"`
+	Defaults []uiField `json:"defaults,omitempty"`
+	Submit   string    `json:"submit"`
+	Fragment string    `json:"fragment"`
 }
 
 // twFeedState is the #twitch-feed fragment.
@@ -188,7 +200,7 @@ func (u *UI) twitchState() twState {
 	st := twState{
 		Title:       i18n.T("twitch.title"),
 		Sub:         i18n.T("twitch.subtitle"),
-		Available:   u.svc.Twitch != nil || u.svc.EventBus != nil,
+		Available:   u.svc.Cfg != nil || u.svc.Twitch != nil || u.svc.EventBus != nil,
 		Unavailable: i18n.T("twitch.unavailable"),
 		Feed:        twFeedState{Empty: i18n.T("twitch.noMessagesYet"), Rows: []twRow{}},
 		Presets:     twPresetsState{Chips: []uiBtn{}},
@@ -200,7 +212,7 @@ func (u *UI) twitchState() twState {
 	if u.svc.OBSControl != nil {
 		st.ShowObs, st.ObsTitle, st.Obs = true, i18n.T("twitch.streamingCockpit"), u.twObsState()
 	}
-	if u.svc.Twitch != nil && u.svc.Cfg != nil {
+	if u.svc.Cfg != nil {
 		st.ShowPresets, st.PresetsTitle, st.Presets = true, i18n.T("twitch.streamTitle"), u.twPresetsState()
 	}
 	st.Feed = u.twFeedState()
@@ -266,21 +278,6 @@ func (u *UI) twViewers() twViewerState {
 	default:
 		return twViewerState{Cls: "tw-vc tw-vc--off", Text: i18n.T("twitch.offline")}
 	}
-}
-
-// twPresetsState resolves the title-preset chips + tools.
-func (u *UI) twPresetsState() twPresetsState {
-	f := &u.svc.Cfg.Features.Twitch
-	st := twPresetsState{
-		Chips:  make([]uiBtn, 0, len(f.Presets)),
-		Empty:  i18n.T("twitch.noPresetsYet"),
-		Manage: i18n.T("twitch.managePresets"),
-		Add:    i18n.T("twitch.addPreset"),
-	}
-	for i, p := range f.Presets {
-		st.Chips = append(st.Chips, uiBtn{Label: p.Name, Variant: "outline", Act: "tw-apply:" + strconv.Itoa(i)})
-	}
-	return st
 }
 
 // twFeedState snapshots the rolling feed. Snapshot under twMu, render outside - the
@@ -409,8 +406,7 @@ func (u *UI) twitchObsHTML() string {
 }
 
 // twitchPresetsHTML is the #twitch-presets fragment.
-func (u *UI) twitchPresetsHTML() string {
-	st := u.twPresetsState()
+func twitchPresetsHTML(st twPresetsState) string {
 	if zigui.Available() {
 		if h, ok := zigWire("RenderTwitchPresetsV2", wireTwPresets(st), zigui.RenderTwitchPresetsV2,
 			zigui.RenderTwitchPresets, func() []byte { return stateJSON(st) }); ok {
@@ -467,15 +463,42 @@ func twViewerHTML(st twViewerState) string {
 }
 
 func twPresetsHTML(st twPresetsState) string {
-	var chips strings.Builder
+	fields := func(inputs []uiField) string {
+		var b strings.Builder
+		for _, f := range inputs {
+			b.WriteString(labeledInputDL(f.Act, f.Label, f.DL, f.Value))
+		}
+		return b.String()
+	}
+	if st.Fragment == "defaults" {
+		return fields(st.Defaults)
+	}
+	hint := func(s string) string { return `<div class=tw-hint>` + html.EscapeString(s) + `</div>` }
+	preview := hint(st.Heading) + `<div class=tw-title>` + html.EscapeString(st.Preview) + `</div>`
+	if st.Status != "" {
+		preview += hint(st.Status)
+	}
+	if st.Fragment == "preview" {
+		return preview
+	}
+	if st.FormAct != "" {
+		return `<form class=tw-form data-preview=tw-preview data-act=` + attrQ(st.FormAct) + `>` +
+			hiddenField("__idx", st.Idx) + hiddenField("__action", st.FormAct) + fields(st.Fields) +
+			hint(st.Hint) + `<div id=tw-defaults>` + fields(st.Defaults) +
+			`</div><div id=tw-draft aria-live=polite>` + preview +
+			`</div><button class="rp-btn rp-btn--primary" type=submit>` + html.EscapeString(st.Submit) + `</button></form>`
+	}
+	body := emptyState(st.Empty)
+	if st.Picker.ID != "" {
+		body = selHTML(st.Picker) + `<div id=tw-preview aria-live=polite>` + preview + `</div>` +
+			st.Auto.html() + hint(st.Hint)
+	}
+	buttons := make([]string, 0, len(st.Chips)+1)
 	for _, c := range st.Chips {
-		chips.WriteString(c.html())
+		buttons = append(buttons, c.html())
 	}
-	if len(st.Chips) == 0 {
-		chips.WriteString(`<span class=tw-hint>` + html.EscapeString(st.Empty) + `</span>`)
-	}
-	tools := btnRow(btn(st.Manage, "secondary", "tw-presets", ""), btn(st.Add, "ghost", "tw-preset-add", ""))
-	return `<div class=tw-presets>` + chips.String() + `</div>` + tools
+	buttons = append(buttons, btn(st.Add, "outline", "tw-preset-add", ""))
+	return `<div class=tw-presets>` + body + btnRow(buttons...) + `</div>`
 }
 
 func twFeedHTML(st twFeedState) string {

@@ -75,6 +75,7 @@ import (
 	"rave.page/mate/internal/overlayobs"
 	"rave.page/mate/internal/overlayserver"
 	"rave.page/mate/internal/peerbridge"
+	"rave.page/mate/internal/peerfed"
 	"rave.page/mate/internal/peerlink"
 	"rave.page/mate/internal/peers"
 	"rave.page/mate/internal/perfmon"
@@ -997,6 +998,12 @@ func run(parent context.Context, serviceMode bool) error {
 	if twerr != nil {
 		return twerr
 	}
+	titles := twitch.NewTitleAutomation(bookings, st)
+	titles.Configure(cfg.Features.Twitch)
+	twitchW.SetTitleAutomation(titles)
+	debuglog.Go(log, "twitch-titles", func() {
+		titles.Run(ctx, titleClaim(bus, ident.NodeID, func() []peerfed.Peer { return connectedPeers(peerMgr) }), twitchW.ApplyLocalTitle)
+	})
 
 	// World Sync: GitHub-gist feeds for VRChat worlds (permission lists + posters/events/
 	// now-playing). Publishes only while enabled + GitHub linked; group-role expansion needs
@@ -2011,8 +2018,9 @@ func run(parent context.Context, serviceMode bool) error {
 		AudioRec:   audioRec,
 		TraktorMap: tmap, Identity: ident, Peers: peerMgr, Discovery: disc, PeerBridge: peerBridge, NetStats: netSampler, Perf: perfMon,
 		Bridge: bridgeMgr, AuthGate: authGate,
-		EventBus:  bus,
-		RemoteCtl: remoteCtl, Vrchat: vrcMgr, VrchatPipe: vrcW, Twitch: twitchW, TwitchLog: twitchLog, VROverlay: vrSurf, OBSControl: obsControl, VRStats: vrPerf, VRCTools: vrcTools,
+		EventBus:        bus,
+		TitleAutomation: titles,
+		RemoteCtl:       remoteCtl, Vrchat: vrcMgr, VrchatPipe: vrcW, Twitch: twitchW, TwitchLog: twitchLog, VROverlay: vrSurf, OBSControl: obsControl, VRStats: vrPerf, VRCTools: vrcTools,
 		GitHub: ghAuth, WorldSync: worldSync,
 		STT:         sttCtl,
 		AppGroups:   appGroups,

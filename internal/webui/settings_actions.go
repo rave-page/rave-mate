@@ -379,51 +379,6 @@ func init() {
 			u.patchMain()
 		}
 	})
-	onExact("settings-twpreset", func(u *UI, _ actMsg) { u.twPresetModal() })
-	onExact("settings-twpreset-add", func(u *UI, _ actMsg) {
-		f := &u.svc.Cfg.Features.Twitch
-		f.Presets = append(f.Presets, config.TitlePreset{Name: "New preset", Template: "{genre} set @ {club}"})
-		u.saveCfg()
-		u.twPresetModal()
-	})
-	onPrefix("settings-twpreset-del:", func(u *UI, m actMsg) {
-		f := &u.svc.Cfg.Features.Twitch
-		if i := atoiSafe(m.arg("settings-twpreset-del:")); i >= 0 && i < len(f.Presets) {
-			f.Presets = append(f.Presets[:i], f.Presets[i+1:]...)
-			u.saveCfg()
-		}
-		u.twPresetModal()
-	})
-	onPrefix("settings-twpreset-edit:", func(u *UI, m actMsg) { u.twPresetEditModal(atoiSafe(m.arg("settings-twpreset-edit:"))) })
-	onPrefix("settings-twpreset-save:", func(u *UI, m actMsg) {
-		f := &u.svc.Cfg.Features.Twitch
-		i := atoiSafe(m.arg("settings-twpreset-save:"))
-		if i < 0 || i >= len(f.Presets) {
-			return
-		}
-		fm := parseForm(m.Form)
-		f.Presets[i].Name, f.Presets[i].Template, f.Presets[i].GameName = fm["name"], fm["template"], fm["game"]
-		u.saveCfg()
-		u.twPresetModal()
-	})
-	onPrefix("settings-twpreset-apply:", func(u *UI, m actMsg) {
-		f := &u.svc.Cfg.Features.Twitch
-		i := atoiSafe(m.arg("settings-twpreset-apply:"))
-		if u.svc.Twitch == nil || i < 0 || i >= len(f.Presets) {
-			return
-		}
-		p := f.Presets[i]
-		u.toast(i18n.T("settings.toast.applyingPreset"))
-		u.bg(func() {
-			ctx, cancel := u.actx()
-			defer cancel()
-			if err := u.svc.Twitch.ApplyTitlePreset(ctx, p); err != nil {
-				u.toast(i18n.T("settings.toast.titleFailed") + err.Error())
-			} else {
-				u.toast(i18n.T("settings.toast.streamTitleSet"))
-			}
-		})
-	})
 
 	// ── GitHub (World Sync link) ──
 	onExact("settings-gh-device", func(u *UI, _ actMsg) {
@@ -1066,39 +1021,6 @@ func (u *UI) tcExtraSet(arg, val string) {
 		}
 	}
 	u.saveCfg()
-}
-
-// ── modals: twitch presets ──
-
-func (u *UI) twPresetModal() {
-	f := &u.svc.Cfg.Features.Twitch
-	var rows strings.Builder
-	if len(f.Presets) == 0 {
-		rows.WriteString(emptyState(i18n.T("settings.empty.twPresets")))
-	}
-	for i, p := range f.Presets {
-		rows.WriteString(listRow(p.Name, p.Template,
-			btn(i18n.T("settings.label.apply"), "go", "settings-twpreset-apply:"+strconv.Itoa(i), ""),
-			btn(i18n.T("settings.label.edit"), "outline", "settings-twpreset-edit:"+strconv.Itoa(i), ""),
-			btn(i18n.T("common.delete"), "ghost", "settings-twpreset-del:"+strconv.Itoa(i), "")))
-	}
-	u.openModal(modal(i18n.T("settings.modal.twPresets"), rows.String(),
-		btn(i18n.T("settings.label.addPreset"), "primary", "settings-twpreset-add", "")+btn(i18n.T("common.close"), "outline", "modal-close", "")))
-}
-
-func (u *UI) twPresetEditModal(i int) {
-	f := &u.svc.Cfg.Features.Twitch
-	if i < 0 || i >= len(f.Presets) {
-		return
-	}
-	p := f.Presets[i]
-	body := `<form class=set-dlgform data-act=settings-twpreset-save:` + strconv.Itoa(i) + `>` +
-		formInput(i18n.T("settings.label.name"), "name", p.Name, "text") +
-		formInput(i18n.T("settings.label.template"), "template", p.Template, "text") +
-		formInput(i18n.T("settings.label.categoryOptional"), "game", p.GameName, "text") +
-		`<div class=set-note>Use {placeholders} for values you fill in on apply (e.g. {genre}, {club}, {event}).</div>` +
-		`<button class="rp-btn rp-btn--primary" type=submit>` + i18n.T("common.save") + `</button></form>`
-	u.openModal(modal(i18n.T("settings.modal.editPreset"), body, btn(i18n.T("common.cancel"), "outline", "modal-close", "")))
 }
 
 // ── modals: VR overlays ──

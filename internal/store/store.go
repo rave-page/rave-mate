@@ -27,9 +27,10 @@ const (
 	BucketStudioPre   = "studio_presets"   // Local Studio custom transcode presets (id-keyed)
 	BucketStudioRec   = "studio_recents"   // Local Studio recent paths (path-keyed)
 	BucketAuthz       = "authz"            // access gate: TOTP enrolment + trusted-session tokens (sealed)
+	BucketTwitch      = "twitch"           // local stream title checkpoint, no credentials or title
 )
 
-var buckets = []string{bucketAnalysis, BucketAutomations, BucketSchedules, BucketJobs, BucketRuns, BucketRecordings, BucketIdentity, BucketPeers, BucketStudioFav, BucketStudioPre, BucketStudioRec, BucketAuthz}
+var buckets = []string{bucketAnalysis, BucketAutomations, BucketSchedules, BucketJobs, BucketRuns, BucketRecordings, BucketIdentity, BucketPeers, BucketStudioFav, BucketStudioPre, BucketStudioRec, BucketAuthz, BucketTwitch}
 
 // Analysis kinds (path-keyed cache namespaces).
 const (

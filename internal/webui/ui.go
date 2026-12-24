@@ -98,6 +98,8 @@ type UI struct {
 	mpLoadCancel map[string]context.CancelFunc // host -> cancel for the in-flight analysis kick
 
 	twMu         sync.Mutex
+	twChoice     int                  // one-based preview selection (zero follows the saved automatic preset)
+	twLiveTitle  *twLiveTitle         // immutable preview snapshot shared with the live tick
 	twitchRows   []twRow              // rolling twitch chat/alert feed as resolved state (cap 250)
 	twSeen       twitch.IDWindow      // chat MessageIDs already in the feed (a paired instance copy of a line is dropped)
 	libSection   string               // Library active sub-section: "browse" | "collection"
@@ -682,6 +684,9 @@ func (u *UI) livePushOnce() {
 		// the "is the picture live / am I recording" answers, and they froze for the whole stream
 		// (this branch returns before the general Live tick). Scoped to the Live tab, hash-deduped.
 		u.liveCriticalTick()
+		if u.activeTab() == "twitch" && governor.Snapshot().Streaming {
+			u.tickTwitchTitle()
+		}
 		return
 	}
 	if fn := liveTicks[u.activeTab()]; fn != nil {

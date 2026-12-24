@@ -47,8 +47,20 @@ pub const Obs = struct {
 pub const Presets = struct {
     chips: []const c.Btn = &.{},
     empty: []const u8 = "",
-    manage: []const u8 = "",
+    manage: []const u8 = "", // reserved (former separate manager)
     add: []const u8 = "",
+    picker: c.Select = .{},
+    auto: c.Toggle = .{},
+    hint: []const u8 = "",
+    heading: []const u8 = "",
+    preview: []const u8 = "",
+    status: []const u8 = "",
+    formAct: []const u8 = "",
+    idx: []const u8 = "",
+    fields: []const c.Field = &.{},
+    defaults: []const c.Field = &.{},
+    submit: []const u8 = "",
+    fragment: []const u8 = "",
 };
 
 pub const Feed = struct {
@@ -132,20 +144,61 @@ pub fn renderObs(h: *Html, s: Obs) !void {
     try h.raw(s.cockpit);
 }
 
-/// renderPresets mirrors Go twPresetsHTML (#twitch-presets fragment).
-pub fn renderPresets(h: *Html, s: Presets) !void {
-    try h.raw("<div class=tw-presets>");
-    for (s.chips) |ch| try c.btnOf(h, ch);
-    if (s.chips.len == 0) {
-        try h.raw("<span class=tw-hint>");
-        try h.esc(s.empty);
-        try h.raw("</span>");
-    }
+fn preview(h: *Html, s: Presets) !void {
+    try h.raw("<div class=tw-hint>");
+    try h.esc(s.heading);
+    try h.raw("</div><div class=tw-title>");
+    try h.esc(s.preview);
     try h.raw("</div>");
+    if (s.status.len != 0) {
+        try h.raw("<div class=tw-hint>");
+        try h.esc(s.status);
+        try h.raw("</div>");
+    }
+}
+
+fn fields(h: *Html, inputs: []const c.Field) !void {
+    for (inputs) |f| try c.labeledInput(h, f.act, f.label, f.dl, f.value);
+}
+
+/// One picker for Settings and Twitch. Preview updates never replace a focused input.
+pub fn renderPresets(h: *Html, s: Presets) !void {
+    if (std.mem.eql(u8, s.fragment, "preview")) return preview(h, s);
+    if (std.mem.eql(u8, s.fragment, "defaults")) return fields(h, s.defaults);
+    if (s.formAct.len != 0) {
+        try h.raw("<form class=tw-form data-preview=tw-preview data-act=");
+        try h.attrQ(s.formAct);
+        try h.raw(">");
+        try c.hiddenField(h, "__idx", s.idx);
+        try c.hiddenField(h, "__action", s.formAct);
+        try fields(h, s.fields);
+        try h.raw("<div class=tw-hint>");
+        try h.esc(s.hint);
+        try h.raw("</div><div id=tw-defaults>");
+        try fields(h, s.defaults);
+        try h.raw("</div><div id=tw-draft aria-live=polite>");
+        try preview(h, s);
+        try h.raw("</div><button class=\"rp-btn rp-btn--primary\" type=submit>");
+        try h.esc(s.submit);
+        try h.raw("</button></form>");
+        return;
+    }
+    try h.raw("<div class=tw-presets>");
+    if (s.picker.id.len != 0) {
+        try c.selectBox(h, s.picker);
+        try h.raw("<div id=tw-preview aria-live=polite>");
+        try preview(h, s);
+        try h.raw("</div>");
+        try c.toggleOf(h, s.auto);
+        try h.raw("<div class=tw-hint>");
+        try h.esc(s.hint);
+        try h.raw("</div>");
+    } else try c.emptyState(h, s.empty);
     try c.btnRowOpen(h);
-    try c.btn(h, s.manage, "secondary", "tw-presets", "");
-    try c.btn(h, s.add, "ghost", "tw-preset-add", "");
+    for (s.chips) |ch| try c.btnOf(h, ch);
+    try c.btn(h, s.add, "outline", "tw-preset-add", "");
     try c.btnRowClose(h);
+    try h.raw("</div>");
 }
 
 /// renderFeed mirrors Go twFeedHTML (#twitch-feed inner fragment).
@@ -257,11 +310,10 @@ test "obs passes the cockpit markup through raw" {
         "<div class=x>raw & kept</div>", h.b.items);
 }
 
-test "presets empty shows the hint" {
+test "presets empty offers the starter editor" {
     var h = Html.init(std.testing.allocator);
     defer h.deinit();
-    try renderPresets(&h, .{ .empty = "no presets", .manage = "Manage", .add = "Add" });
-    try std.testing.expectEqualStrings("<div class=tw-presets><span class=tw-hint>no presets</span></div>" ++
-        "<div class=btn-row><button class=\"rp-btn rp-btn--secondary\" data-act=\"tw-presets\">Manage</button>" ++
-        "<button class=\"rp-btn rp-btn--ghost\" data-act=\"tw-preset-add\">Add</button></div>", h.b.items);
+    try renderPresets(&h, .{ .empty = "no presets", .add = "Add" });
+    try std.testing.expectEqualStrings("<div class=tw-presets><div class=\"rp-empty\"><div class=\"rp-empty__title\">no presets</div></div>" ++
+        "<div class=btn-row><button class=\"rp-btn rp-btn--outline\" data-act=\"tw-preset-add\">Add</button></div></div>", h.b.items);
 }

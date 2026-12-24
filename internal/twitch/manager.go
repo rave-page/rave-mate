@@ -27,6 +27,8 @@ const (
 
 // ViewerInfo is the TopicViewers payload: live state + viewer count + what's playing.
 type ViewerInfo struct {
+	StreamID    string `json:"streamId,omitempty"`
+	Broadcaster string `json:"broadcaster,omitempty"`
 	Live        bool   `json:"live"`
 	ViewerCount int    `json:"viewerCount"`
 	GameName    string `json:"gameName,omitempty"`
@@ -163,7 +165,7 @@ func (m *Manager) pollViewers(ctx context.Context, broadcasterID string) {
 		return
 	}
 	m.viewerGate.Reset()
-	info := ViewerInfo{Live: s.Live, ViewerCount: s.ViewerCount, GameName: s.GameName, Title: s.Title}
+	info := ViewerInfo{Live: s.Live, ViewerCount: s.ViewerCount, GameName: s.GameName, Title: s.Title, StreamID: s.ID, Broadcaster: broadcasterID}
 	m.mu.Lock()
 	cb := m.onViewers
 	m.mu.Unlock()
@@ -171,6 +173,7 @@ func (m *Manager) pollViewers(ctx context.Context, broadcasterID string) {
 		cb(info)
 	}
 	if m.bus != nil {
+		info.StreamID, info.Broadcaster = "", ""
 		if raw, err := json.Marshal(info); err == nil {
 			m.bus.Publish(TopicViewers, raw)
 		}
@@ -291,14 +294,25 @@ func (m *Manager) handleEvent(ev Event) {
 
 // ApplyTitlePreset resolves a preset's {variables} → sets the stream title (+ optional category).
 func (m *Manager) ApplyTitlePreset(ctx context.Context, p config.TitlePreset) error {
-	title := ResolveTemplate(p.Template, p.Vars)
+	return m.ApplyTitleFor(ctx, m.Self().ID, p)
+}
+
+// ApplyTitleFor pins the PATCH to the intended channel across logout and account switches.
+func (m *Manager) ApplyTitleFor(ctx context.Context, broadcaster string, p config.TitlePreset) error {
+	if broadcaster == "" || broadcaster != m.Self().ID {
+		return fmt.Errorf("twitch: channel not connected")
+	}
+	title, err := ValidateTitle(p)
+	if err != nil {
+		return err
+	}
 	gameID := ""
 	if p.GameName != "" {
 		if g, ok, err := m.helix.GameByName(ctx, p.GameName); err == nil && ok {
 			gameID = g.ID
 		}
 	}
-	return m.SetTitle(ctx, title, gameID)
+	return m.helix.ModifyChannel(ctx, broadcaster, title, gameID)
 }
 
 // SetTitle sets the stream title/category directly (must be signed in locally).
@@ -398,14 +412,23 @@ func (m *Manager) onModerateCmd(ctx context.Context, e eventbus.Event) {
 // ResolveTemplate substitutes {key} placeholders in a title template from vars (unknown keys left
 // as-is so the user sees what's missing).
 func ResolveTemplate(tmpl string, vars map[string]string) string {
-	if len(vars) == 0 {
-		return tmpl
+	// One pass: never re-interpret a booking title as another variable.
+	var out strings.Builder
+	for {
+		prefix, rest, open := strings.Cut(tmpl, "{")
+		key, suffix, closeBrace := strings.Cut(rest, "}")
+		if !open || !closeBrace {
+			out.WriteString(tmpl)
+			return out.String()
+		}
+		out.WriteString(prefix)
+		if value, ok := vars[key]; ok {
+			out.WriteString(value)
+		} else {
+			out.WriteString("{" + key + "}")
+		}
+		tmpl = suffix
 	}
-	out := tmpl
-	for k, v := range vars {
-		out = strings.ReplaceAll(out, "{"+k+"}", v)
-	}
-	return out
 }
 
 // TemplateVars extracts the {key} placeholder names from a template, in order, de-duplicated.

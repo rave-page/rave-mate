@@ -144,6 +144,7 @@ type Services struct {
 	VrchatPipe       *featurehost.VrchatProxy           // subprocess-hosted VRChat pipeline WS (status mirror); may be nil
 	Twitch           *featurehost.TwitchProxy           // subprocess-hosted Twitch (chat/alerts/title/moderation); may be nil
 	TwitchLog        *twitch.ChatLog                    // persisted chat/alert history (seeds the Twitch feed); may be nil
+	TitleAutomation  *twitch.TitleAutomation            // Setcue previews + local live-stream title control
 	VROverlay        vroverlay.Surface                  // VR overlay control plane (in-proc or subprocess-proxied); may be nil
 	OBSControl       *obscontrol.Manager                // cross-instance OBS stream/record control + status; may be nil
 	VRStats          *vrstats.Collector                 // VR perf/debug telemetry from any instance (monitor); may be nil

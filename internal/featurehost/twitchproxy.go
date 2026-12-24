@@ -37,11 +37,12 @@ type TwitchProxy struct {
 
 	mu          sync.Mutex
 	st          twitchState
-	lastViewers twitch.ViewerInfo  // last stats snapshot (served over twitch.state)
-	fedCli      *remotectl.Client  // armed serving peer (nil = no federation)
-	fedName     string             // serving peer's display name ("via <name>")
-	fedSelf     twitch.User        // serving peer's Twitch identity
-	onEvent     func(twitch.Event) // optional direct hook (Fyne no-bus fallback)
+	lastViewers twitch.ViewerInfo       // last stats snapshot (served over twitch.state)
+	titles      *twitch.TitleAutomation // local child polls only, never fed by bus or federation
+	fedCli      *remotectl.Client       // armed serving peer (nil = no federation)
+	fedName     string                  // serving peer's display name ("via <name>")
+	fedSelf     twitch.User             // serving peer's Twitch identity
+	onEvent     func(twitch.Event)      // optional direct hook (Fyne no-bus fallback)
 }
 
 // NewTwitchProxy builds the proxy + its host. clientID is re-read per (re)spawn so a
@@ -62,6 +63,7 @@ func NewTwitchProxy(log *logbus.Bus, bus *eventbus.Bus, chatlog *twitch.ChatLog,
 			p.mu.Lock()
 			p.st = twitchState{}
 			p.lastViewers = twitch.ViewerInfo{}
+			p.titles.Observe(twitch.ViewerInfo{})
 			p.mu.Unlock()
 			if p.bus != nil {
 				p.bus.RemoveCap(twitch.CapTwitch)
@@ -147,10 +149,16 @@ func (p *TwitchProxy) onViewers(data json.RawMessage) {
 	var vi twitch.ViewerInfo
 	if json.Unmarshal(data, &vi) == nil {
 		p.mu.Lock()
+		if p.st.SignedIn && p.st.Connected && vi.Broadcaster == p.st.Self.ID && vi.Broadcaster != "" {
+			p.titles.Observe(vi)
+		}
+		vi.StreamID, vi.Broadcaster = "", ""
 		p.lastViewers = vi
 		p.mu.Unlock()
+		if raw, err := json.Marshal(vi); err == nil {
+			p.publish(twitch.TopicViewers, raw)
+		}
 	}
-	p.publish(twitch.TopicViewers, data)
 }
 
 // onState updates the mirror + syncs the twitch capability advertisement.
@@ -160,6 +168,9 @@ func (p *TwitchProxy) onState(data json.RawMessage) {
 		return
 	}
 	p.mu.Lock()
+	if !st.SignedIn || !st.Connected || st.Self.ID != p.st.Self.ID {
+		p.titles.Observe(twitch.ViewerInfo{})
+	}
 	p.st = st
 	p.mu.Unlock()
 	if p.bus != nil {
@@ -318,6 +329,25 @@ func (p *TwitchProxy) ApplyTitlePreset(ctx context.Context, preset config.TitleP
 		}
 	}
 	_, err := p.host.Call(ctx, "title.apply", preset)
+	return err
+}
+
+// SetTitleAutomation binds fresh local child polls to the daemon title controller.
+func (p *TwitchProxy) SetTitleAutomation(titles *twitch.TitleAutomation) {
+	p.mu.Lock()
+	p.titles = titles
+	p.mu.Unlock()
+}
+
+// ApplyLocalTitle rejects stale sign-ins and never routes automatic writes to a federated peer.
+func (p *TwitchProxy) ApplyLocalTitle(ctx context.Context, broadcaster string, preset config.TitlePreset) error {
+	p.mu.Lock()
+	local := broadcaster != "" && p.st.SignedIn && p.st.Connected && p.st.Self.ID == broadcaster
+	p.mu.Unlock()
+	if !local || ctx.Err() != nil {
+		return fmt.Errorf("twitch: local session unavailable")
+	}
+	_, err := p.host.Call(ctx, "title.auto", twitchAutoTitleReq{Broadcaster: broadcaster, Preset: preset})
 	return err
 }
 

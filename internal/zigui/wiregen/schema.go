@@ -962,8 +962,12 @@ var schema = []msg{
 	},
 	{
 		name: "TwPresets", goT: "twPresetsState", zigT: "twitch.Presets", id: 52,
-		doc: "#twitch-presets fragment (title-preset chip strip)",
-		fs:  []field{li(1, "Chips", "chips", "UiBtn"), s(2, "Empty", "empty"), s(3, "Manage", "manage"), s(4, "Add", "add")},
+		doc: "#twitch-presets picker, editor and title preview",
+		fs: []field{li(1, "Chips", "chips", "UiBtn"), s(2, "Empty", "empty"), s(3, "Manage", "manage"), s(4, "Add", "add"),
+			st(5, "Picker", "picker", "SelState"), st(6, "Auto", "auto", "UiToggle"), s(7, "Hint", "hint"),
+			s(8, "Heading", "heading"), s(9, "Preview", "preview"), s(10, "Status", "status"),
+			s(11, "FormAct", "formAct"), s(12, "Idx", "idx"), li(13, "Fields", "fields", "UiField"),
+			li(14, "Defaults", "defaults", "UiField"), s(15, "Submit", "submit"), s(16, "Fragment", "fragment")},
 	},
 	{
 		name: "TwFeed", goT: "twFeedState", zigT: "twitch.Feed", id: 53, retain: true,

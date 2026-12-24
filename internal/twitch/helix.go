@@ -120,6 +120,7 @@ func (h *Helix) SearchCategories(ctx context.Context, query string) ([]Game, err
 
 // StreamInfo is the live-stream snapshot from helix/streams (empty/Live=false when offline).
 type StreamInfo struct {
+	ID          string
 	Live        bool
 	ViewerCount int
 	GameName    string
@@ -132,6 +133,7 @@ type StreamInfo struct {
 func (h *Helix) GetStream(ctx context.Context, userID string) (StreamInfo, error) {
 	var r struct {
 		Data []struct {
+			ID          string `json:"id"`
 			Type        string `json:"type"`
 			ViewerCount int    `json:"viewer_count"`
 			GameName    string `json:"game_name"`
@@ -147,7 +149,7 @@ func (h *Helix) GetStream(ctx context.Context, userID string) (StreamInfo, error
 		return StreamInfo{Live: false}, nil
 	}
 	d := r.Data[0]
-	return StreamInfo{Live: d.Type == "live", ViewerCount: d.ViewerCount, GameName: d.GameName, Title: d.Title, StartedAt: d.StartedAt}, nil
+	return StreamInfo{ID: d.ID, Live: d.Type == "live", ViewerCount: d.ViewerCount, GameName: d.GameName, Title: d.Title, StartedAt: d.StartedAt}, nil
 }
 
 // Chatters is the current viewer (chatter) list from helix/chat/chatters. Total is the full count;

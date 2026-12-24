@@ -7,7 +7,7 @@ import "rave.page/mate/internal/zigui"
 // RZW1 state-wire encoders (the binary v2 path; the JSON v1 path stays for fallback).
 // Field numbers + hash come from internal/zigui/wiregen/schema.go - regenerate, never edit.
 const (
-	wireSchemaHash         uint32 = 0x61cd9bbc
+	wireSchemaHash         uint32 = 0x5726c87c
 	wireMsgAgState         uint16 = 1   // App Groups tab (full view + the #appgroups-body fragment share this state)
 	wireMsgLogsState       uint16 = 2   // Logs tab (full view)
 	wireMsgLogsLines       uint16 = 3   // #log-view inner fragment (filter change + ~1 Hz tick)
@@ -53,7 +53,7 @@ const (
 	wireMsgOvlStrip        uint16 = 49  // #ovl-strip fragment (outputs summary)
 	wireMsgTwState         uint16 = 50  // Twitch tab (full view)
 	wireMsgTwObs           uint16 = 51  // #twitch-obs fragment (viewer count + cockpit)
-	wireMsgTwPresets       uint16 = 52  // #twitch-presets fragment (title-preset chip strip)
+	wireMsgTwPresets       uint16 = 52  // #twitch-presets picker, editor and title preview
 	wireMsgTwFeed          uint16 = 53  // #twitch-feed inner fragment (patched on every chat/alert event)
 	wireMsgMidiActive      uint16 = 54  // #midi-active status line (~1 Hz patch target)
 	wireMsgMidiMonLines    uint16 = 55  // #midi-monitor inner rows (~1 Hz patch target)
@@ -2147,6 +2147,18 @@ func (v twPresetsState) encodeWire(w *zigui.WireWriter) {
 	w.Str(2, v.Empty)
 	w.Str(3, v.Manage)
 	w.Str(4, v.Add)
+	w.Struct(5, func() { v.Picker.encodeWire(w) })
+	w.Struct(6, func() { v.Auto.encodeWire(w) })
+	w.Str(7, v.Hint)
+	w.Str(8, v.Heading)
+	w.Str(9, v.Preview)
+	w.Str(10, v.Status)
+	w.Str(11, v.FormAct)
+	w.Str(12, v.Idx)
+	w.List(13, len(v.Fields), func(i int) { v.Fields[i].encodeWire(w) })
+	w.List(14, len(v.Defaults), func(i int) { v.Defaults[i].encodeWire(w) })
+	w.Str(15, v.Submit)
+	w.Str(16, v.Fragment)
 }
 
 func (v twFeedState) encodeWire(w *zigui.WireWriter) {

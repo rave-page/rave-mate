@@ -7,8 +7,12 @@
 .tw-vc--off { color: var(--rp-muted, #B98AA0); }
 
 /* title-preset strip */
-.tw-presets { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-.tw-hint { color: var(--rp-muted, #B98AA0); font-size: 12px; }
+.tw-presets, .tw-form, #tw-defaults { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+#tw-defaults:empty { display: none; }
+.tw-presets .btn-row { flex-wrap: wrap; }
+.tw-hint, .tw-title { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.tw-hint { color: hsl(var(--muted-foreground)); font-size: var(--text-sm); }
+.tw-title { font-weight: 600; margin-block: var(--space-1); }
 
 /* persisted-history date separator */
 .tw-sep { color: var(--rp-muted, #B98AA0); text-align: center; opacity: .75; padding: 4px 0; }
@@ -34,13 +38,6 @@
 /* send box */
 .tw-send { display: flex; gap: 8px; margin-top: 12px; }
 
-/* modal forms (apply / edit preset) */
-.tw-form { display: flex; flex-direction: column; gap: 10px; }
-.tw-tmpl {
-  font: 12px/1.5 'JetBrains Mono', ui-monospace, monospace;
-  color: var(--rp-muted, #B98AA0); padding: 6px 8px;
-  background: rgba(255,255,255,.04); border-radius: 8px;
-}
 .tw-modacts { display: flex; flex-direction: column; gap: 8px; }
 
 @media (min-width: 640px) {
