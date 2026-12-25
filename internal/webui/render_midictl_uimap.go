@@ -1,17 +1,21 @@
 package webui
 
 // MIDI tab ▸ "Control rave-mate" card: map controller notes/CCs/encoders to the desktop-UI
-// actions (cue-editor transport, library browsing, nav history). Bindings live in the same
+// actions (cue-editor transport, library browsing, nav history) and the OBS source mute actions
+// (push-to-talk pedal; GroupOBS - no VR needed). Bindings live in the same
 // list as the VR keybinds (cfg.Features.VROverlay.Binds - one bind store, two editors); this
 // card filters to the ui.* groups and adds the per-bind mode/sensitivity/reverse editors the
 // generic keybinds modal doesn't need. Learn goes through Services.MIDILearn, which the app
 // layer arms EXCLUSIVELY: while armed, the captured press never also fires an existing bind.
 
 import (
+	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"rave.page/mate/internal/config"
 	"rave.page/mate/internal/i18n"
@@ -42,7 +46,7 @@ func (u *UI) um() *umSt {
 }
 
 // umGroups is the action-picker section order.
-var umGroups = []string{vrbind.GroupCueEdit, vrbind.GroupLibrary, vrbind.GroupNav}
+var umGroups = []string{vrbind.GroupCueEdit, vrbind.GroupLibrary, vrbind.GroupNav, vrbind.GroupOBS}
 
 // umProfile is one per-device mapping profile for rendering: the derived key (controller Port /
 // config.BindProfileAny / raw orphan port), a display label, and the absolute VROverlay.Binds
@@ -312,7 +316,7 @@ func (u *UI) umState() umState {
 				if !ok {
 					continue
 				}
-				pr.Binds = append(pr.Binds, u.umBindRowState(i, a, *bd.MIDI))
+				pr.Binds = append(pr.Binds, u.umBindRowState(i, a, *bd.MIDI, bd.Target))
 			}
 		}
 		st.Profiles = append(st.Profiles, pr)
@@ -379,7 +383,7 @@ func umCopyOpts(profiles []umProfile, srcKey string) []ssOpt {
 
 // umBindRowState resolves one existing bind: key chip + mode/sensitivity/reverse editors +
 // remove. idx is the bind's absolute index in VROverlay.Binds (the shared store).
-func (u *UI) umBindRowState(idx int, a vrbind.Action, k vrbind.MIDIKey) umRow {
+func (u *UI) umBindRowState(idx int, a vrbind.Action, k vrbind.MIDIKey, target string) umRow {
 	is := strconv.Itoa(idx)
 	isNote := k.Status&0xF0 == 0x90 || k.Status&0xF0 == 0x80
 	trail := []umTrail{}
@@ -405,15 +409,99 @@ func (u *UI) umBindRowState(idx int, a vrbind.Action, k vrbind.MIDIKey) umRow {
 				return out
 			})))
 	}
-	if a.Kind == vrbind.KindStep {
+	if a.Kind == vrbind.KindStep || a.Kind == vrbind.KindHold {
 		revVariant := "ghost"
 		if k.Rev {
 			revVariant = "secondary"
 		}
-		trail = append(trail, umBtnTrail(i18n.T("midictl.uimap.rev"), revVariant, "um-rev:"+is))
+		revKey := "midictl.uimap.rev"
+		if a.Kind == vrbind.KindHold {
+			revKey = "midictl.uimap.inv" // inverted-polarity pedal: 0 = pressed
+		}
+		trail = append(trail, umBtnTrail(i18n.T(revKey), revVariant, "um-rev:"+is))
+	}
+	sub := vrmMIDIKeyLabel(k) + " · " + umModeLabel(a.Kind, k)
+	if a.Target == vrbind.TargetOBSInput {
+		trail = append([]umTrail{umSelTrail(u.umOBSTargetSel(is, target))}, trail...)
+		if target == "" {
+			sub += " · " + i18n.T("midictl.uimap.obsNoSource")
+		}
 	}
 	trail = append(trail, umBtnTrail("✕", "ghost", "um-del:"+is))
-	return umRow{Title: "↳ " + umActLabel(a), Sub: vrmMIDIKeyLabel(k) + " · " + umModeLabel(a.Kind, k), Trail: trail}
+	return umRow{Title: "↳ " + umActLabel(a), Sub: sub, Trail: trail}
+}
+
+// umOBSTargetSel is the OBS-source picker of a bind row: the same SmartSelect as every other
+// picker, listing the live OBS inputs (when connected), the bind's current name, and - free text
+// for an offline OBS - whatever is typed in the filter box ("use this name").
+func (u *UI) umOBSTargetSel(is, cur string) selState {
+	id := "um-tgt-" + is
+	return resolveSmartSelect(id, "um-tgt:"+is+":", cur, func() []ssOpt {
+		var out []ssOpt
+		seen := map[string]bool{}
+		for _, in := range u.umOBSInputs() {
+			out = append(out, in)
+			seen[in.Val] = true
+		}
+		if cur != "" && !seen[cur] {
+			out = append(out, ssOpt{Val: cur, Label: cur, Sub: i18n.T("midictl.uimap.obsCurrent")})
+			seen[cur] = true
+		}
+		if typed := strings.TrimSpace(ssFilter(id)); typed != "" && !seen[typed] {
+			out = append(out, ssOpt{Val: typed, Label: typed, Sub: i18n.T("midictl.uimap.obsUseTyped")})
+		}
+		return out
+	})
+}
+
+// umOBSCache holds the live OBS input list for the source picker (refreshed async - a render
+// never waits on obs-websocket). Cap: one OBS's input list.
+var umOBSCache struct {
+	mu      sync.Mutex
+	opts    []ssOpt
+	at      time.Time
+	pending bool // a refresh is in flight
+}
+
+// umOBSRefreshAge is how stale the cached input list may get before a render refreshes it.
+const umOBSRefreshAge = 10 * time.Second
+
+// umOBSInputs returns the cached OBS inputs, kicking a background refresh when stale and the
+// local OBS is connected; the refresh re-renders the MIDI tab when the list changed.
+func (u *UI) umOBSInputs() []ssOpt {
+	c := &umOBSCache
+	connected := u.svc.OBS != nil && u.svc.OBS.Connected()
+	c.mu.Lock()
+	out := c.opts
+	refresh := connected && !c.pending && time.Since(c.at) > umOBSRefreshAge
+	if refresh {
+		c.pending = true
+	}
+	c.mu.Unlock()
+	if !refresh {
+		return out
+	}
+	u.bg(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		list, err := u.svc.OBS.GetInputList(ctx, "")
+		cancel()
+		opts := make([]ssOpt, 0, len(list))
+		for _, in := range list {
+			opts = append(opts, ssOpt{Val: in.Name, Label: in.Name, Sub: in.Kind})
+		}
+		sort.Slice(opts, func(i, j int) bool { return opts[i].Label < opts[j].Label })
+		c.mu.Lock()
+		changed := err == nil && fmt.Sprint(opts) != fmt.Sprint(c.opts)
+		if err == nil {
+			c.opts = opts
+		}
+		c.at, c.pending = time.Now(), false
+		c.mu.Unlock()
+		if changed {
+			u.umPatch()
+		}
+	})
+	return out
 }
 
 // ── actions ──
@@ -447,6 +535,15 @@ func init() {
 			n = 1
 		}
 		u.umEditBind(atoiSafe(is), func(k *vrbind.MIDIKey) { k.Step = n })
+	})
+	onPrefix("um-tgt:", func(u *UI, m actMsg) { // "<idx>:<OBS input name>" (name may hold ':')
+		if u.svc.Cfg == nil {
+			return
+		}
+		if umSetTarget(&u.svc.Cfg.Features.VROverlay, m.arg("um-tgt:")) {
+			u.saveCfg()
+		}
+		u.umPatch()
 	})
 	onPrefix("um-rev:", func(u *UI, m actMsg) {
 		u.umEditBind(atoiSafe(m.arg("um-rev:")), func(k *vrbind.MIDIKey) { k.Rev = !k.Rev })
@@ -482,6 +579,25 @@ func init() {
 		}
 		u.umPatch()
 	})
+}
+
+// umSetTarget applies a "<idx>:<OBS input name>" pick to that bind's Target (OBS-input actions
+// only). Reports whether the bind changed.
+func umSetTarget(f *config.VROverlayFeature, arg string) bool {
+	is, name, _ := strings.Cut(arg, ":")
+	i := atoiSafe(is)
+	if i < 0 || i >= len(f.Binds) {
+		return false
+	}
+	if a, ok := vrbind.ActionByID(f.Binds[i].Action); !ok || a.Target != vrbind.TargetOBSInput {
+		return false
+	}
+	name = strings.TrimSpace(name)
+	if f.Binds[i].Target == name {
+		return false
+	}
+	f.Binds[i].Target = name
+	return true
 }
 
 // umEditBind mutates one bind's MIDI key in place + persists + re-renders.
@@ -555,7 +671,11 @@ func (u *UI) umCapture(id vrbind.ActionID, val string) {
 	f := &u.svc.Cfg.Features.VROverlay
 	f.Binds = append(f.Binds, vrbind.Bind{Action: id, MIDI: k})
 	u.saveCfg()
-	u.toast(i18n.T("midictl.uimap.captured", i18n.A{"key": umBindLabel(*k)}))
+	capKey := "midictl.uimap.captured"
+	if a.Target == vrbind.TargetOBSInput {
+		capKey = "midictl.uimap.capturedObs"
+	}
+	u.toast(i18n.T(capKey, i18n.A{"key": umBindLabel(*k)}))
 	u.umPatch()
 }
 

@@ -229,6 +229,13 @@ func midiCtlFixtures() map[string]midiCtlState {
 						umBtnTrail("Reverse", "secondary", "um-rev:1"),
 						umBtnTrail("✕", "ghost", "um-del:1"),
 					}},
+					// OBS push-to-talk row: source picker leads, hold Invert toggle (sustain pedal)
+					{Title: "↳ Push-to-talk", Sub: "CC 64 (ch1) · momentary (hold)", Trail: []umTrail{
+						umSelTrail(midiSel("um-tgt-2", "SM7B", selRow{Val: "SM7B", Label: "SM7B", Sub: "wasapi_input_capture", Cur: true}, selRow{Val: "Mic/Aux", Label: "Mic/Aux", Sub: "use this name"})),
+						umSelTrail(midiSel("um-mode-2", "momentary (hold)", selRow{Val: "", Label: "momentary (hold)"}, selRow{Val: "toggle", Label: "toggle"})),
+						umBtnTrail("Invert", "secondary", "um-rev:2"),
+						umBtnTrail("✕", "ghost", "um-del:2"),
+					}},
 				},
 			},
 			{

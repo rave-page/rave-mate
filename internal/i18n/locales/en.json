@@ -4869,12 +4869,17 @@
     },
     "uimap": {
       "title": "Control rave-mate",
-      "sub": "Map controller pads, knobs and encoders to cue-editor, library and navigation actions. Learn, touch a control, play.",
+      "sub": "Map controller pads, knobs, encoders and pedals to cue-editor, library, navigation and OBS source mute actions. Learn, touch a control, play.",
       "enable": "MIDI mappings active",
-      "note": "Mappings listen on every controller input rave-mate reads (add your device under \"Controllers\" above). While a Learn capture is armed, the touched control is captured only - it never also fires an existing mapping. VR keybinds (Settings -> VR overlays) share this binding store and are not affected by the toggle above.",
+      "note": "Mappings listen on every controller input rave-mate reads (add your device under \"Controllers\" above). While a Learn capture is armed, the touched control is captured only - it never also fires an existing mapping. OBS source mappings (push-to-talk etc.) drive the local OBS and follow the toggle and device pause like every mapping here; pausing one mid-hold re-mutes. VR keybinds (Settings -> VR overlays) share this binding store and are not affected by the toggle above.",
       "learn": "Learn",
       "learnArmed": "Touch a control…",
       "captured": "Mapped: {key}",
+      "capturedObs": "Mapped: {key} - now pick the OBS source on the new row",
+      "inv": "Invert",
+      "obsNoSource": "no OBS source set",
+      "obsCurrent": "current (not in OBS right now)",
+      "obsUseTyped": "use this name",
       "noSelection": "No track selected in the collection",
       "step": "Sens",
       "rev": "Reverse",
@@ -4887,7 +4892,8 @@
       "group": {
         "cueedit": "Cue editor",
         "library": "Library",
-        "nav": "Navigation"
+        "nav": "Navigation",
+        "obs": "OBS sources"
       },
       "kind": {
         "trigger": "button",
@@ -4928,7 +4934,11 @@
         "lib_nav": "Move track selection",
         "lib_open": "Open selected track in cue editor",
         "nav_back": "Navigate back",
-        "nav_fwd": "Navigate forward"
+        "nav_fwd": "Navigate forward",
+        "obs_ptt": "Push-to-talk (hold = unmuted)",
+        "obs_ptm": "Push-to-mute (hold = muted)",
+        "obs_mute": "Mute source",
+        "obs_unmute": "Unmute source"
       },
       "add": "Add a mapping",
       "addSub": "Pick an action, then touch the control on your controller - the touched device's profile receives the mapping",
