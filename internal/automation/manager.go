@@ -50,6 +50,9 @@ type Service struct {
 	relocSub map[int]func(oldPath, newPath string) // relocation subscribers (capture-row repoint)
 	relocSeq int
 
+	liveMu sync.Mutex
+	liveFn LiveGate // live-session gate (livegate.go); nil = never live
+
 	// Change-aware caches for the ~1Hz webui Automations tab. List/ListSchedules/Runs each
 	// full-scan bbolt (ForEach-copy + unmarshal-all; Runs also sorts); cache the built, sorted
 	// result and invalidate on any write to the matching bucket. Guarded by cacheMu. Callers get a
@@ -254,12 +257,16 @@ func (m *Service) Start(ctx context.Context) error {
 	m.mu.Unlock()
 
 	m.sched = NewScheduler(m.log, m.onSchedule)
+	m.sched.SetLive(m.liveNow)
 	w, err := NewWatcher(m.log, m.onWatchFile)
 	if err != nil {
 		m.log.Warn(source, "file watcher unavailable", map[string]any{"error": err.Error()})
 	} else {
+		w.SetLive(m.liveNow)
 		m.watcher = w
 	}
+	liveDone := m.baseCtx().Done()
+	go m.watchLive(liveDone) // recover-guarded inside
 	// Wake the coordinator when the good-neighbour governor flips (a stream ending releases the
 	// heavy slot's streaming-deferral). Reuses the ONE governor gate - no second gate.
 	if m.coord != nil {
@@ -524,12 +531,18 @@ func (m *Service) RunSweep(ctx context.Context, id string) (SweepResult, error) 
 	if !ok {
 		return SweepResult{}, fmt.Errorf("automation %q not found", id)
 	}
+	// A sweep is unattended over many files: refused while live. A single picked file (RunManual)
+	// still runs - the busy-file gate guards the one being recorded.
+	if reason, live := m.liveNow(); live {
+		return SweepResult{}, fmt.Errorf("sweep refused: %s - it runs on the next schedule fire after "+
+			"the session ends; run a single file to process it now", liveMsg(reason))
+	}
 	if m.coord == nil {
 		return m.sweepRun(ctx, a, "manual"), nil
 	}
 	j := &coordJob{
 		autoID: a.ID, label: a.Label, trigger: "manual", heavy: chainClass(a.Actions) == classHeavy,
-		dirs: chainDirs(a), coalescable: true, ctx: ctx,
+		dirs: chainDirs(a), coalescable: true, unattended: true, ctx: ctx,
 		run: func(rctx context.Context) []Run { return m.sweepRun(rctx, a, "manual").Runs },
 	}
 	res := m.coord.submit(j)
@@ -658,9 +671,19 @@ func (m *Service) onWatchFile(automationID, path string) {
 	}
 	m.coord.submit(&coordJob{
 		autoID: a.ID, label: a.Label, trigger: "watch", file: path,
-		heavy: chainClass(a.Actions) == classHeavy, dirs: chainDirs(a), ctx: m.baseCtx(),
+		heavy: chainClass(a.Actions) == classHeavy, dirs: chainDirs(a), unattended: true, ctx: m.baseCtx(),
 		run: func(rctx context.Context) []Run { return []Run{m.execute(rctx, a, path, "watch")} },
+		// Cancelled or dropped because a session went live: hand the file back to the watcher, which
+		// re-checks it every busyRetryDelay and dispatches once nothing is live (no fs event re-fires).
+		onLiveCancel: func() { m.requeueWatch(path) },
 	})
+}
+
+// requeueWatch hands path back to the watcher's deferral (no-op without a watcher or once stopped).
+func (m *Service) requeueWatch(path string) {
+	if m.watcher != nil && m.baseCtx().Err() == nil {
+		m.watcher.retryBusy(path, "session live, will retry")
+	}
 }
 
 // onSchedule fires on a timer: sweep the automation's watch dir for eligible files.
@@ -696,7 +719,7 @@ func (m *Service) onSchedule(scheduleID string) {
 	// scheduler eval loop is never blocked waiting on a run.
 	m.coord.submit(&coordJob{
 		autoID: a.ID, label: a.Label, trigger: "schedule", heavy: chainClass(a.Actions) == classHeavy,
-		dirs: chainDirs(a), coalescable: true, ctx: m.baseCtx(),
+		dirs: chainDirs(a), coalescable: true, unattended: true, ctx: m.baseCtx(),
 		run: func(rctx context.Context) []Run { return m.sweepRun(rctx, a, "schedule").Runs },
 	})
 }

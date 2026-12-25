@@ -19,6 +19,7 @@ type Scheduler struct {
 	log  Logger
 	fire func(scheduleID string)
 	act  sysactivity.Activity
+	live func() (string, bool) // live-session gate; nil = never live
 
 	mu      sync.Mutex
 	gen     uint64   // bumped on each Set/Stop; stale timers self-discard
@@ -35,6 +36,13 @@ func NewScheduler(log Logger, fire func(scheduleID string)) *Scheduler {
 		log: log, fire: fire, act: sysactivity.New(),
 		byID: map[string]Schedule{}, cronLast: map[string]time.Time{}, idleFired: map[string]bool{},
 	}
+}
+
+// SetLive installs the live-session gate: a fire while live is skipped like any other gate.
+func (s *Scheduler) SetLive(fn func() (string, bool)) {
+	s.mu.Lock()
+	s.live = fn
+	s.mu.Unlock()
 }
 
 // Set replaces all schedules: cancels existing timers, (re)arms one per Enabled schedule, and
@@ -238,11 +246,18 @@ func (s *Scheduler) fireGated(id string) {
 	s.mu.Lock()
 	sc, ok := s.byID[id]
 	act := s.act
+	live := s.live
 	s.mu.Unlock()
 	if !ok {
 		return
 	}
-	if reason, blocked := gateBlock(sc, act); blocked {
+	reason, blocked := gateBlock(sc, act)
+	if !blocked && live != nil {
+		if r, on := live(); on {
+			reason, blocked = liveMsg(r), true // interval/daily/cron catch up on the next fire
+		}
+	}
+	if blocked {
 		s.log.Info(source, "scheduler gated (skipped)", map[string]any{
 			"scheduleId": id, "label": sc.Label, "reason": reason,
 		})

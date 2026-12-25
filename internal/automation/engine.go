@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,6 +164,9 @@ func runChain(ctx context.Context, e engine, log Logger, a Automation, filePath,
 		}
 		if err != nil {
 			step.Error = err.Error()
+			if ctx.Err() != nil {
+				step.Error = "cancelled: " + step.Error
+			}
 			run.Steps = append(run.Steps, step)
 			log.Warn(source, "automation step failed", map[string]any{
 				"runId": run.ID, "index": i, "type": act.Type, "error": err.Error(),
@@ -387,7 +391,14 @@ func doTranscode(ctx context.Context, e engine, act Action, current, dflt string
 		"trimStart": trimStart,
 		"trimEnd":   trimEnd,
 	}
+	_, statErr := os.Stat(out)
+	fresh := errors.Is(statErr, fs.ErrNotExist)
 	if _, err := e.w.RunStream(ctx, "transcode", "transcode.run", params, nil); err != nil {
+		// A cancelled/failed encode leaves a truncated file. Remove it only if this run created
+		// it: a pre-existing output may be an earlier run's good result.
+		if fresh {
+			_ = os.Remove(out) // best effort: absent is fine
+		}
 		return "", fmt.Errorf("transcode: %w", err)
 	}
 	return out, nil

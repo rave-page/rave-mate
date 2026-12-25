@@ -134,6 +134,11 @@ type coordJob struct {
 
 	coalescable bool // true for sweeps (fold into one pending); false for single-file/interactive
 	interactive bool // attended: admitted immediately, never queued
+	unattended  bool // watch/schedule/Run-now sweep: cancelled when a session goes live
+
+	cancel        context.CancelFunc // set at admission for unattended jobs; released on finish
+	liveCancelled bool               // cancelled/dropped by cancelUnattended
+	onLiveCancel  func()             // called once after a live cancel/drop (nil = none)
 
 	startedAt   time.Time
 	coalescedAt time.Time
@@ -204,6 +209,11 @@ func (c *coordinator) stop() {
 			close(w.done)
 		}
 	}
+	for _, w := range c.waiting {
+		if w.cancel != nil {
+			w.cancel()
+		}
+	}
 	c.waiting = nil
 	c.mu.Unlock()
 }
@@ -248,6 +258,9 @@ func (c *coordinator) dropCancelledLocked() {
 	kept := c.waiting[:0]
 	for _, w := range c.waiting {
 		if w.ctx != nil && w.ctx.Err() != nil {
+			if w.cancel != nil {
+				w.cancel()
+			}
 			if w.done != nil {
 				close(w.done)
 			}
@@ -283,6 +296,13 @@ func (c *coordinator) submit(j *coordJob) submitResult {
 		return submitResult{coalesced: true} // bounded: fold overflow rather than grow
 	}
 	j.done = make(chan struct{})
+	if j.unattended {
+		base := j.ctx
+		if base == nil {
+			base = context.Background()
+		}
+		j.ctx, j.cancel = context.WithCancel(base)
+	}
 	if reason, ok := c.admittableLocked(j); ok {
 		c.startLocked(j)
 		c.mu.Unlock()
@@ -343,11 +363,61 @@ func (c *coordinator) finish(j *coordJob, runs []Run) {
 		c.heavyActive--
 	}
 	c.bumpLocked()
+	live := j.liveCancelled
 	c.mu.Unlock()
+	if j.cancel != nil {
+		j.cancel()
+	}
 	if j.done != nil {
 		close(j.done)
 	}
+	if live && j.onLiveCancel != nil {
+		j.onLiveCancel()
+	}
 	c.nudge()
+}
+
+// cancelUnattended cancels every running unattended job's ctx and drops queued unattended jobs (a
+// session went live). Running chains stop at the first ctx check: between steps, or mid-step for
+// worker calls (transcode/trim/silence probe kill the worker; doTranscode removes its partial
+// output). File ops (rename/move/copy/delete) are not ctx-aware and always complete. Returns how
+// many jobs were cancelled or dropped.
+func (c *coordinator) cancelUnattended() int {
+	c.mu.Lock()
+	n := 0
+	for _, r := range c.running {
+		if r.unattended && r.cancel != nil && !r.liveCancelled {
+			r.liveCancelled = true
+			r.cancel()
+			n++
+		}
+	}
+	var dropped []*coordJob
+	kept := c.waiting[:0]
+	for _, w := range c.waiting {
+		if !w.unattended {
+			kept = append(kept, w)
+			continue
+		}
+		dropped = append(dropped, w)
+	}
+	c.waiting = kept
+	if n > 0 || len(dropped) > 0 {
+		c.bumpLocked()
+	}
+	c.mu.Unlock()
+	for _, w := range dropped {
+		if w.cancel != nil {
+			w.cancel()
+		}
+		if w.done != nil {
+			close(w.done)
+		}
+		if w.onLiveCancel != nil {
+			w.onLiveCancel()
+		}
+	}
+	return n + len(dropped)
 }
 
 // done releases an interactive run's slot.

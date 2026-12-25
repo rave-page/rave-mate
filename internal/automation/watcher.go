@@ -39,6 +39,7 @@ type Watcher struct {
 	// dispatch, vanish, unwatched dir, or Stop.
 	busy    map[string]struct{}
 	stopped bool
+	live    func() (string, bool) // live-session gate; nil = never live
 
 	done chan struct{}
 }
@@ -60,6 +61,14 @@ func NewWatcher(log Logger, onFile func(automationID, path string)) (*Watcher, e
 	}
 	go w.loop()
 	return w, nil
+}
+
+// SetLive installs the live-session gate: while it reports live, a settled path is deferred through
+// the busy-retry timers (same cap/policy) instead of dispatched.
+func (w *Watcher) SetLive(fn func() (string, bool)) {
+	w.mu.Lock()
+	w.live = fn
+	w.mu.Unlock()
 }
 
 // Set reconciles the watched dir set to the enabled automations.
@@ -192,6 +201,7 @@ func (w *Watcher) dispatch(path string) {
 	delete(w.timers, path)
 	stopped := w.stopped
 	ids := append([]string(nil), w.dirs[filepath.Dir(path)]...)
+	live := w.live
 	w.mu.Unlock()
 
 	if stopped || len(ids) == 0 {
@@ -203,9 +213,16 @@ func (w *Watcher) dispatch(path string) {
 		w.unbusy(path)
 		return
 	}
+	// A recording/stream is live: no unattended chain starts - re-check later instead.
+	if live != nil {
+		if reason, on := live(); on {
+			w.retryBusy(path, "session live ("+reason+"), will retry")
+			return
+		}
+	}
 	// Still being written (OBS mid-recording): never start a chain on it - re-check later instead.
 	if fileBusy(path) {
-		w.retryBusy(path)
+		w.retryBusy(path, "file busy (still being written), will retry")
 		return
 	}
 	w.unbusy(path)
@@ -219,9 +236,10 @@ func (w *Watcher) dispatch(path string) {
 	}
 }
 
-// retryBusy re-arms path's timer with busyRetryDelay. A fresh fsnotify event that already armed a
-// debounce wins (it dispatches sooner and re-checks busy itself). Logs once per path.
-func (w *Watcher) retryBusy(path string) {
+// retryBusy re-arms path's timer with busyRetryDelay (deferral for a busy file or a live session). A
+// fresh fsnotify event that already armed a debounce wins (it dispatches sooner and re-checks
+// itself). Logs msg once per path.
+func (w *Watcher) retryBusy(path, msg string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.stopped {
@@ -236,7 +254,7 @@ func (w *Watcher) retryBusy(path string) {
 			return
 		}
 		w.busy[path] = struct{}{}
-		w.log.Info(source, "file busy (still being written), will retry", map[string]any{
+		w.log.Info(source, msg, map[string]any{
 			"path": path, "retryIn": busyRetryDelay.String(),
 		})
 	}

@@ -1431,6 +1431,11 @@ func run(parent context.Context, serviceMode bool) error {
 		}
 		autoMgr = automation.NewManager(st, autoWorker, presetResolver, log)
 		autoMgr.SetBookings(bookings)
+		// No unattended automation while a recording or stream is live (livegate.go).
+		autoMgr.SetLiveGate(liveSources{
+			obsAll: obsControl.Statuses, obsLocal: obsW.Status, governor: governor.Snapshot,
+			audioRec: audioRec.Status, icecast: icecastRcv.Snapshot, publisher: pub.Status,
+		}.live)
 		wireCaptureRelocation(autoMgr, lib, log)
 		autoIface = autoMgr
 	}
