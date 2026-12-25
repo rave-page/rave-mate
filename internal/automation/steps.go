@@ -143,38 +143,22 @@ func (e engine) planRename(ctx context.Context, act Action, current string) (str
 		}
 		return "", nil, "", err
 	}
-	target := renameTarget(current, fi.ModTime(), act, matched)
-	if alreadyNamed(current, target) {
+	v := renameValues(current, fi.ModTime(), act, matched)
+	target := renderRename(current, v)
+	// The template match catches {originalBasename} templates: their target is recomputed from the
+	// already-renamed name, so alreadyNamed alone re-renamed every pass (date_date_X...).
+	if alreadyNamed(current, target) || isTemplateProduct(filepath.Base(current), v) {
 		target = current // preview + commit agree: nothing to rename
 	}
 	return target, matched, "", nil
 }
 
 func renameTarget(current string, mtime time.Time, act Action, matched *MatchedEvent) string {
-	// No booked event in the window is non-fatal: the event/venue tokens fall back to
-	// placeholders so {YYYY-MM-DD}/{originalBasename} templating still renames the file.
-	// Skipping the whole rename here would leave recordings made outside any booking
-	// untouched.
-	ext := filepath.Ext(current)
-	origBase := strings.TrimSuffix(filepath.Base(current), ext)
-	dateBase := mtime.UTC()
-	venueSlug := noEventSlug
-	eventSlug := noEventSlug
-	if matched != nil {
-		if matched.StartsAt != nil {
-			if ms, ok := parseMs(*matched.StartsAt); ok {
-				dateBase = time.UnixMilli(ms).UTC()
-			}
-		}
-		venueSlug = slugify(deref(matched.VenueName), "venue")
-		eventSlug = slugify(orStr(deref(matched.Slug), matched.Title), orStr(matched.ID, "event"))
-	}
-	tmpl := act.Template
-	if tmpl == "" {
-		tmpl = defaultRenameTemplate
-	}
-	newName := applyTemplate(tmpl, dateBase.Format("2006-01-02"), venueSlug, eventSlug, sanitizeBasename(origBase), ext)
-	return filepath.Join(filepath.Dir(current), newName)
+	return renderRename(current, renameValues(current, mtime, act, matched))
+}
+
+func renderRename(current string, v renameVals) string {
+	return filepath.Join(filepath.Dir(current), applyTemplate(v.tmpl, v.date, v.venue, v.event, v.origBase, v.ext))
 }
 
 func (m *Service) buildRename(ctx context.Context, rc *runContext, act Action) (any, string, string, error) {
