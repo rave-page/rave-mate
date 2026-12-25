@@ -131,3 +131,51 @@ func TestGetRecordStatus(t *testing.T) {
 		t.Fatalf("status = %+v", st)
 	}
 }
+
+func TestSetInputMuteRequestShape(t *testing.T) {
+	got := make(chan requestFrame, 2)
+	host, port := fakeOBS(t, func(ctx context.Context, ws *websocket.Conn) {
+		for i := 0; i < 2; i++ {
+			var req envelope
+			if readJSON(ctx, ws, &req) != nil || req.Op != opRequest {
+				return
+			}
+			var rf struct {
+				RequestType string          `json:"requestType"`
+				RequestID   string          `json:"requestId"`
+				RequestData json.RawMessage `json:"requestData"`
+			}
+			_ = json.Unmarshal(req.Data, &rf)
+			got <- requestFrame{RequestType: rf.RequestType, RequestID: rf.RequestID, RequestData: string(rf.RequestData)}
+			ok := !strings.Contains(string(rf.RequestData), "Nope")
+			st := requestStatus{Result: ok, Code: 100}
+			if !ok {
+				st = requestStatus{Result: false, Code: 600, Comment: "No source was found by the name of `Nope`."}
+			}
+			_ = writeJSON(ctx, ws, envelope{Op: opResponse, Data: mustMarshal(responseFrame{
+				RequestType: rf.RequestType, RequestID: rf.RequestID, RequestStatus: st})})
+		}
+		<-ctx.Done()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := Connect(ctx, host, port, "")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	if err := c.SetInputMute(ctx, "SM7B", false); err != nil {
+		t.Fatalf("SetInputMute: %v", err)
+	}
+	rf := <-got
+	if rf.RequestType != "SetInputMute" || rf.RequestData != `{"inputMuted":false,"inputName":"SM7B"}` {
+		t.Fatalf("request = %s %v", rf.RequestType, rf.RequestData)
+	}
+	if err := c.SetInputMute(ctx, "Nope", true); err == nil {
+		t.Fatal("unknown input must surface the OBS error")
+	}
+	if rf := <-got; rf.RequestData != `{"inputMuted":true,"inputName":"Nope"}` {
+		t.Fatalf("request = %v", rf.RequestData)
+	}
+}

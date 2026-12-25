@@ -37,6 +37,9 @@ type OBS interface {
 	ToggleRecord(ctx context.Context) (bool, error)
 	ToggleRecordPause(ctx context.Context) (bool, error)
 	ToggleMute(ctx context.Context, input string) (bool, error)
+	// SetMute sets an input's mute state explicitly; hold = unmute held by push-to-talk (the
+	// OBS child re-mutes held inputs on graceful stop).
+	SetMute(ctx context.Context, input string, muted, hold bool) error
 	GetStreamStatus(ctx context.Context) (obs.StreamStatus, error)
 	GetRecordStatus(ctx context.Context) (obs.RecordStatus, error)
 }
@@ -165,6 +168,16 @@ func (m *Manager) Command(ctx context.Context, cmd Cmd) error {
 	return nil
 }
 
+// SetLocalMute sets an input's mute state on the LOCAL OBS synchronously (never via the bus:
+// bus commands run one goroutine each and may reorder, a push-to-talk edge pair must not).
+// Caller bounds ctx.
+func (m *Manager) SetLocalMute(ctx context.Context, input string, muted, hold bool) error {
+	if m.local == nil {
+		return errNoLocalOBS
+	}
+	return m.local.SetMute(ctx, input, muted, hold)
+}
+
 // onStatus records a source's status broadcast (keyed by source id, not node).
 func (m *Manager) onStatus(e eventbus.Event) {
 	var st Status
@@ -208,6 +221,8 @@ func exec(ctx context.Context, o OBS, cmd Cmd) error {
 	case ActMicToggle:
 		_, err := o.ToggleMute(cctx, cmd.Arg)
 		return err
+	case ActMicMute, ActMicUnmute:
+		return o.SetMute(cctx, cmd.Arg, cmd.Action == ActMicMute, false)
 	case ActStreamStart:
 		return o.StartStream(cctx)
 	case ActStreamStop:

@@ -94,6 +94,13 @@ func (c *Client) ToggleInputMute(ctx context.Context, inputName string) (bool, e
 	return v.InputMuted, nil
 }
 
+// SetInputMute sets the mute state of a named input/source explicitly (idempotent - a lost
+// edge cannot invert state the way a toggle can).
+func (c *Client) SetInputMute(ctx context.Context, inputName string, muted bool) error {
+	_, err := c.Request(ctx, "SetInputMute", map[string]any{"inputName": inputName, "inputMuted": muted})
+	return err
+}
+
 // StreamStatus mirrors GetStreamStatus: stream-output liveness + the data the cockpit shows.
 // OBS exposes cumulative OutputBytes (not a bitrate) - compute kbps from the delta over time;
 // Congestion is 0..1 (network strain); SkippedFrames/TotalFrames give the drop ratio.

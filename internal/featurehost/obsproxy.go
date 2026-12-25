@@ -257,6 +257,13 @@ func (p *ObsProxy) ToggleMute(ctx context.Context, input string) (bool, error) {
 	return muted, json.Unmarshal(raw, &muted)
 }
 
+// SetMute sets a named input's mute state explicitly. hold marks an unmute as held open by
+// push-to-talk: the child re-mutes it on graceful stop.
+func (p *ObsProxy) SetMute(ctx context.Context, input string, muted, hold bool) error {
+	_, err := p.host.Call(ctx, "setMute", obsSetMuteReq{Input: input, Muted: muted, Hold: hold})
+	return err
+}
+
 // GetStreamStatus returns the live stream-output state (bitrate source, congestion, frames).
 func (p *ObsProxy) GetStreamStatus(ctx context.Context) (obs.StreamStatus, error) {
 	raw, err := p.host.Call(ctx, "getStreamStatus", nil)

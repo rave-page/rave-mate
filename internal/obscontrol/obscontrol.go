@@ -22,6 +22,8 @@ const (
 	ActRecordToggle = "record.toggle"
 	ActRecordPause  = "record.pause"
 	ActMicToggle    = "mic.toggle" // toggle mute of the input named in Cmd.Arg
+	ActMicMute      = "mic.mute"   // mute the input named in Cmd.Arg (explicit SetInputMute)
+	ActMicUnmute    = "mic.unmute" // unmute the input named in Cmd.Arg (explicit SetInputMute)
 )
 
 // Status is one OBS source's state (TopicStatus payload). One node may publish several (its local OBS

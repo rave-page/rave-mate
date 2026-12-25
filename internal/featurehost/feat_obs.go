@@ -70,7 +70,60 @@ type obsFeature struct {
 
 	mu  sync.Mutex
 	cli *obs.Client // live obs-websocket client while a session is connected; nil otherwise
+
+	heldMu sync.Mutex
+	held   map[string]bool // inputs a push-to-talk hold has unmuted; re-muted on graceful stop. Cap: distinct bound input names (user-authored)
 }
+
+// obsSetMuteReq is a "setMute" request. Hold marks an unmute as push-to-talk-held: the child
+// re-mutes it on graceful stop (daemon quit / OBS feature off) so a held pedal can't leave the
+// mic open after rave-mate goes away.
+type obsSetMuteReq struct {
+	Input string `json:"input"`
+	Muted bool   `json:"muted"`
+	Hold  bool   `json:"hold,omitempty"`
+}
+
+// trackHeld records whether input is currently held open by push-to-talk.
+func (f *obsFeature) trackHeld(r obsSetMuteReq) {
+	f.heldMu.Lock()
+	defer f.heldMu.Unlock()
+	if r.Hold && !r.Muted {
+		if f.held == nil {
+			f.held = map[string]bool{}
+		}
+		f.held[r.Input] = true
+		return
+	}
+	delete(f.held, r.Input)
+}
+
+// remuteHeld mutes every push-to-talk-held input (best effort, bounded) and forgets them.
+func (f *obsFeature) remuteHeld(c *obs.Client) {
+	f.heldMu.Lock()
+	names := make([]string, 0, len(f.held))
+	for n := range f.held {
+		names = append(names, n)
+	}
+	f.held = nil
+	f.heldMu.Unlock()
+	if len(names) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), obsRemuteTimeout)
+	defer cancel()
+	for _, n := range names {
+		err := c.SetInputMute(ctx, n, true)
+		fields := map[string]any{"input": n}
+		if err != nil {
+			fields["error"] = err.Error()
+		}
+		f.rt.Log.Info("obs", "re-muted push-to-talk input on stop", fields)
+	}
+}
+
+// obsRemuteTimeout bounds the stop-time re-mute (inside the host's stopGrace).
+const obsRemuteTimeout = time.Second
 
 // setCli stores the live client (nil on disconnect) for request forwarding.
 func (f *obsFeature) setCli(c *obs.Client) {
@@ -127,7 +180,16 @@ func (f *obsFeature) Start(ctx context.Context) error {
 // session runs one connected obs-websocket lifetime. connected reports whether the dial
 // succeeded (drives the retry backoff - a lost session retries fast, a closed OBS slows).
 func (f *obsFeature) session(ctx context.Context) (connected bool, _ error) {
-	c, err := obs.Connect(ctx, f.cfg.Host, f.cfg.Port, f.cfg.Password)
+	// The client's lifetime derives from its dial ctx. Stop must still cancel the dial, but an
+	// established session has to outlive ctx long enough for remuteHeld - so detach once connected.
+	life, lifeCancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer lifeCancel()
+	stopDial := context.AfterFunc(ctx, lifeCancel)
+	c, err := obs.Connect(life, f.cfg.Host, f.cfg.Port, f.cfg.Password)
+	if !stopDial() && err == nil { // stop raced the dial: life already cancelled
+		_ = c.Close()
+		return true, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -158,6 +220,7 @@ func (f *obsFeature) session(ctx context.Context) (connected bool, _ error) {
 	for {
 		select {
 		case <-ctx.Done():
+			f.remuteHeld(c)
 			return true, nil
 		case <-c.Done():
 			return true, errors.New("connection lost")
@@ -463,6 +526,13 @@ func (f *obsFeature) Handle(ctx context.Context, method string, params json.RawM
 			return nil, err
 		}
 		return json.Marshal(muted)
+	case "setMute":
+		var req obsSetMuteReq
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, err
+		}
+		f.trackHeld(req)
+		return nil, c.SetInputMute(ctx, req.Input, req.Muted)
 	case "getStreamStatus":
 		st, err := c.GetStreamStatus(ctx)
 		if err != nil {

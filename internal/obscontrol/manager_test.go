@@ -25,13 +25,14 @@ func (f *fakeOBS) StartStream(context.Context) error {
 	f.streaming.Store(true)
 	return nil
 }
-func (f *fakeOBS) StopStream(context.Context) error                 { f.streaming.Store(false); return nil }
-func (f *fakeOBS) ToggleStream(context.Context) (bool, error)       { return f.streaming.Load(), nil }
-func (f *fakeOBS) StartRecord(context.Context) error                { f.recording.Store(true); return nil }
-func (f *fakeOBS) StopRecord(context.Context) error                 { f.recording.Store(false); return nil }
-func (f *fakeOBS) ToggleRecord(context.Context) (bool, error)       { return f.recording.Load(), nil }
-func (f *fakeOBS) ToggleRecordPause(context.Context) (bool, error)  { return false, nil }
-func (f *fakeOBS) ToggleMute(context.Context, string) (bool, error) { return false, nil }
+func (f *fakeOBS) StopStream(context.Context) error                  { f.streaming.Store(false); return nil }
+func (f *fakeOBS) ToggleStream(context.Context) (bool, error)        { return f.streaming.Load(), nil }
+func (f *fakeOBS) StartRecord(context.Context) error                 { f.recording.Store(true); return nil }
+func (f *fakeOBS) StopRecord(context.Context) error                  { f.recording.Store(false); return nil }
+func (f *fakeOBS) ToggleRecord(context.Context) (bool, error)        { return f.recording.Load(), nil }
+func (f *fakeOBS) ToggleRecordPause(context.Context) (bool, error)   { return false, nil }
+func (f *fakeOBS) ToggleMute(context.Context, string) (bool, error)  { return false, nil }
+func (f *fakeOBS) SetMute(context.Context, string, bool, bool) error { return nil }
 func (f *fakeOBS) GetStreamStatus(context.Context) (obs.StreamStatus, error) {
 	return obs.StreamStatus{Active: f.streaming.Load(), Bytes: 1_000_000, Congestion: 0.1}, nil
 }

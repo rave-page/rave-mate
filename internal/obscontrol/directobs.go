@@ -139,6 +139,14 @@ func (d *directOBS) ToggleMute(ctx context.Context, input string) (bool, error) 
 	return false, errNoLocalOBS
 }
 
+// SetMute sets an input's mute state; hold is ignored (no child to re-mute on stop).
+func (d *directOBS) SetMute(ctx context.Context, input string, muted, _ bool) error {
+	if c := d.client(ctx); c != nil {
+		return c.SetInputMute(ctx, input, muted)
+	}
+	return errNoLocalOBS
+}
+
 func (d *directOBS) GetStreamStatus(ctx context.Context) (obs.StreamStatus, error) {
 	if c := d.client(ctx); c != nil {
 		return c.GetStreamStatus(ctx)
