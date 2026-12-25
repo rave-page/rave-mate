@@ -1227,6 +1227,34 @@ func run(parent context.Context, serviceMode bool) error {
 	keyBinds.Register(vrbind.ActOBSMic, func(t string) { // t = OBS input/source name, local OBS
 		_ = obsControl.Command(context.Background(), obscontrol.Cmd{Action: obscontrol.ActMicToggle, Arg: t})
 	})
+	// OBS input mute by explicit state (push-to-talk pedal etc.): edges go through MuteSync so
+	// the MIDI dispatch goroutine never waits on obs-websocket and a fast press+release lands in
+	// order (newest-wins per input). Local OBS only, like obs.mic.
+	pttGate := &logbus.Gate{}
+	obsMute := obscontrol.NewMuteSync(obsControl.SetLocalMute, 2*time.Second, func(in string, muted bool, err error) {
+		// key = input+error: a held pedal against a closed OBS logs once per 30 s, not per edge
+		if n, ok := pttGate.Should(in+"|"+err.Error(), 30*time.Second); ok {
+			log.Warn("obs", "OBS mute keybind failed", map[string]any{"input": in, "muted": muted, "error": err.Error(), "suppressed": n})
+		}
+	})
+	keyBinds.RegisterHold(vrbind.ActOBSPushToTalk, func(t string, down bool) { obsMute.Set(t, !down, down) })
+	keyBinds.RegisterHold(vrbind.ActOBSPushToMute, func(t string, down bool) { obsMute.Set(t, down, false) })
+	keyBinds.Register(vrbind.ActOBSMute, func(t string) { obsMute.Set(t, true, false) })
+	keyBinds.Register(vrbind.ActOBSUnmute, func(t string) { obsMute.Set(t, false, false) })
+	// A hold whose bind was removed/edited mid-press is released (push-to-talk re-mutes) - the
+	// bind list has no change hook, so sweep at 1 Hz (tiny: user-authored list).
+	debuglog.Go(log, "keybinds", func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				keyBinds.ReleaseStale(cfg.Features.VROverlay.Binds)
+			}
+		}
+	})
 	vrOverlay.SetBindDispatcher(keyBinds, func() []vrbind.Bind { return cfg.Features.VROverlay.Binds })
 
 	// Speech-to-text (Whisper) → Twitch chat. Dictation is driven by keybinds (record/send/discard)

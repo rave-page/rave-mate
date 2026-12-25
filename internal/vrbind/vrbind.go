@@ -20,7 +20,12 @@ const (
 	ActOverlayToggle  ActionID = "overlay.toggle"
 	ActOBSRecord      ActionID = "obs.record"
 	ActOBSStream      ActionID = "obs.stream"
-	ActOBSMic         ActionID = "obs.mic"
+	ActOBSMic         ActionID = "obs.mic" // toggle mute of an OBS input (id kept: existing configs)
+	// OBS input mute, explicit state (SetInputMute - cannot drift when an edge is lost).
+	ActOBSPushToTalk ActionID = "obs.ptt"    // Hold: held = unmuted, released = muted
+	ActOBSPushToMute ActionID = "obs.ptm"    // Hold: held = muted, released = unmuted
+	ActOBSMute       ActionID = "obs.mute"   // Trigger: mute
+	ActOBSUnmute     ActionID = "obs.unmute" // Trigger: unmute
 	// Speech-to-text (Whisper → Twitch chat) controls.
 	ActSTTRecord    ActionID = "stt.record"    // start/stop dictation (push-to-talk style)
 	ActSTTSend      ActionID = "stt.send"      // transcribe + send the buffered utterance to chat
@@ -66,6 +71,7 @@ const (
 	GroupCueEdit = "cueedit"
 	GroupLibrary = "library"
 	GroupNav     = "nav"
+	GroupOBS     = "obs" // OBS input mute actions (MIDI-tab mappings card; obs.mic stays GroupVR)
 )
 
 // TargetKind says what the bind's Target string names (drives the UI picker).
@@ -107,7 +113,7 @@ func Actions() []Action {
 		{ID: ActOverlayHide, Label: "Hide a specific overlay", Target: TargetOverlay},
 		{ID: ActOBSRecord, Label: "OBS record start/stop", Target: TargetInstance},
 		{ID: ActOBSStream, Label: "OBS stream start/stop", Target: TargetInstance},
-		{ID: ActOBSMic, Label: "OBS mic mute toggle", Target: TargetOBSInput},
+		{ID: ActOBSMic, Label: "OBS source mute toggle", Target: TargetOBSInput},
 		{ID: ActSTTRecord, Label: "Speak-to-chat: start/stop dictation", Target: TargetNone},
 		{ID: ActSTTSend, Label: "Speak-to-chat: send message", Target: TargetNone},
 		{ID: ActSTTDiscard, Label: "Speak-to-chat: discard message", Target: TargetNone},
@@ -130,6 +136,10 @@ func Actions() []Action {
 		{ID: ActLibOpen, Label: "Library: open selected track in cue editor", Group: GroupLibrary},
 		{ID: ActNavBack, Label: "Navigate back", Group: GroupNav},
 		{ID: ActNavFwd, Label: "Navigate forward", Group: GroupNav},
+		{ID: ActOBSPushToTalk, Label: "OBS source: push-to-talk (hold = unmuted)", Target: TargetOBSInput, Kind: KindHold, Group: GroupOBS},
+		{ID: ActOBSPushToMute, Label: "OBS source: push-to-mute (hold = muted)", Target: TargetOBSInput, Kind: KindHold, Group: GroupOBS},
+		{ID: ActOBSMute, Label: "OBS source: mute", Target: TargetOBSInput, Group: GroupOBS},
+		{ID: ActOBSUnmute, Label: "OBS source: unmute", Target: TargetOBSInput, Group: GroupOBS},
 	}
 }
 
@@ -162,7 +172,7 @@ type MIDIKey struct {
 	Port   string `json:"port,omitempty"` // input-port substring match; "" = any port
 	Mode   string `json:"mode,omitempty"` // Mode* above; "" = press
 	Step   int    `json:"step,omitempty"` // raw ticks per emitted step (encoder/abs sensitivity); <=0 = 1
-	Rev    bool   `json:"rev,omitempty"`  // reverse step direction (buttons step -1; encoders negate)
+	Rev    bool   `json:"rev,omitempty"`  // reverse: steps negate; Hold inverts the edge (inverted-polarity pedal: 0 = down)
 }
 
 // Matches reports whether status+data1 identify this key (exact status - press edges only).
@@ -271,9 +281,11 @@ const stepCap = 8
 // relative-tick accumulator. Keyed by the bind's identity; entries are tiny and the bind set is
 // user-authored (bounded), so the map never grows past the config's bind count × identity churn.
 type bindState struct {
-	on      bool // toggle/hold latch (down state)
-	lastAbs int  // last absolute CC value; -1 = unseen
-	acc     int  // relative/abs raw ticks pending toward one emitted step
+	bind    Bind    // owning bind (ReleaseStale re-fires its hold handler)
+	key     MIDIKey // matched key; Status 0 = Fire() path (VR slot / quick button)
+	on      bool    // toggle/hold latch (down state)
+	lastAbs int     // last absolute CC value; -1 = unseen
+	acc     int     // relative/abs raw ticks pending toward one emitted step
 }
 
 // Dispatcher routes (action,target) to registered handlers. Trigger, hold, and step handlers
@@ -353,11 +365,10 @@ func (d *Dispatcher) FireMIDI(binds []Bind, status, data1 byte) int {
 
 // state returns (allocating) the per-bind memory. Caller holds stMu.
 func (d *Dispatcher) state(b Bind, k MIDIKey) *bindState {
-	key := string(b.Action) + "|" + b.Target + "|" + k.Port + "|" + k.Mode + "|" +
-		string([]byte{k.Status, k.Data1})
+	key := bindKey(b, k)
 	s := d.st[key]
 	if s == nil {
-		s = &bindState{lastAbs: -1}
+		s = &bindState{bind: b, key: k, lastAbs: -1}
 		d.st[key] = s
 	}
 	return s
@@ -410,7 +421,7 @@ func (d *Dispatcher) fireOne(b Bind, k MIDIKey, kind ActionKind, status, data2 b
 			return false // an encoder can't hold
 		}
 		if k.Mode == ModeToggle {
-			if !press {
+			if press == k.Rev { // Rev: an inverted pedal's physical press is the 0 edge
 				return false
 			}
 			d.stMu.Lock()
@@ -422,8 +433,8 @@ func (d *Dispatcher) fireOne(b Bind, k MIDIKey, kind ActionKind, status, data2 b
 			return true
 		}
 		// momentary (press/abs): mirror the physical edge, dedup repeats (CC value wiggle
-		// while held must not re-fire "down")
-		down := press
+		// while held must not re-fire "down"). Rev inverts (inverted-polarity sustain pedal).
+		down := press != k.Rev
 		d.stMu.Lock()
 		s := d.state(b, k)
 		changed := s.on != down
@@ -514,6 +525,53 @@ func (d *Dispatcher) accumulate(b Bind, k MIDIKey, delta int) int {
 		s.acc -= steps * div
 	}
 	return steps
+}
+
+// bindKey is state()'s map key for b + k.
+func bindKey(b Bind, k MIDIKey) string {
+	return string(b.Action) + "|" + b.Target + "|" + k.Port + "|" + k.Mode + "|" +
+		string([]byte{k.Status, k.Data1})
+}
+
+// ReleaseStale fires the release (down=false) of every MIDI-latched hold whose bind is no longer
+// in binds (removed or edited - an edit changes the key) or is now gated off by the group/profile
+// filter (its release edge would be filtered too), then forgets it: a push-to-talk bind removed or
+// paused mid-hold must not leave its input open. Fire()-path latches (VR slots, quick buttons -
+// their binds live outside this list) are left alone. Returns the number of releases fired.
+func (d *Dispatcher) ReleaseStale(binds []Bind) int {
+	live := make(map[string]bool, len(binds))
+	for _, b := range binds {
+		if b.MIDI == nil {
+			continue
+		}
+		if a, ok := ActionByID(b.Action); ok {
+			g := a.ResolvedGroup()
+			if (d.group != nil && !d.group(g)) || (d.prof != nil && !d.prof(g, b.MIDI.Port)) {
+				continue
+			}
+		}
+		live[bindKey(b, *b.MIDI)] = true
+	}
+	type rel struct {
+		fn HoldHandler
+		t  string
+	}
+	var fire []rel
+	d.stMu.Lock()
+	for key, s := range d.st {
+		if s.key.Status == 0 || live[key] {
+			continue
+		}
+		if fn := d.hold[s.bind.Action]; fn != nil && s.on {
+			fire = append(fire, rel{fn, s.bind.Target})
+		}
+		delete(d.st, key)
+	}
+	d.stMu.Unlock()
+	for _, r := range fire {
+		r.fn(r.t, false)
+	}
+	return len(fire)
 }
 
 // FireVR fires every bind whose VRAction equals action (the SteamVR action suffix). Returns

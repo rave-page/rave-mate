@@ -312,3 +312,165 @@ func TestFireFallbackForHoldAndStep(t *testing.T) {
 		t.Fatalf("step fallback: steps=%d", steps)
 	}
 }
+
+// ── OBS push-to-talk (sustain pedal = CC 64) ──
+
+type holdRec struct {
+	seq []string
+}
+
+func (r *holdRec) fn(target string, down bool) {
+	e := target + ":up"
+	if down {
+		e = target + ":down"
+	}
+	r.seq = append(r.seq, e)
+}
+
+func eqSeq(got []string, want ...string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestOBSActionsCatalog(t *testing.T) {
+	for id, kind := range map[ActionID]ActionKind{
+		ActOBSPushToTalk: KindHold, ActOBSPushToMute: KindHold, ActOBSMute: KindTrigger, ActOBSUnmute: KindTrigger,
+	} {
+		a, ok := ActionByID(id)
+		if !ok || a.Kind != kind || a.Target != TargetOBSInput || a.ResolvedGroup() != GroupOBS {
+			t.Errorf("%s: %+v ok=%v", id, a, ok)
+		}
+	}
+	if a, ok := ActionByID(ActOBSMic); !ok || a.ResolvedGroup() != GroupVR || a.Kind != KindTrigger {
+		t.Errorf("obs.mic must stay a GroupVR trigger (existing configs): %+v", a)
+	}
+}
+
+func TestPushToTalkSustainPedalCC64(t *testing.T) {
+	d := NewDispatcher()
+	var r holdRec
+	d.RegisterHold(ActOBSPushToTalk, r.fn)
+	binds := []Bind{{Action: ActOBSPushToTalk, Target: "SM7B",
+		MIDI: &MIDIKey{Status: 0xB0, Data1: 64, Port: "Komplete Kontrol"}}}
+	port := "Komplete Kontrol A61 MIDI"
+	d.FireMIDIMsg(binds, port, 0xB0, 64, 0)               // idle pedal at rest: no edge
+	d.FireMIDIMsg(binds, port, 0xB0, 64, 127)             // press
+	d.FireMIDIMsg(binds, port, 0xB0, 64, 127)             // repeat: deduped
+	d.FireMIDIMsg(binds, port, 0xB0, 64, 90)              // half-pedal wiggle: still down, deduped
+	d.FireMIDIMsg(binds, port, 0xB0, 64, 0)               // release
+	d.FireMIDIMsg(binds, port, 0xB0, 64, 0)               // repeat: deduped
+	d.FireMIDIMsg(binds, "Other Keyboard", 0xB0, 64, 127) // other port: ignored
+	if !eqSeq(r.seq, "SM7B:down", "SM7B:up") {
+		t.Fatalf("got %v", r.seq)
+	}
+}
+
+func TestPushToTalkInvertedPedal(t *testing.T) {
+	d := NewDispatcher()
+	var r holdRec
+	d.RegisterHold(ActOBSPushToTalk, r.fn)
+	binds := []Bind{{Action: ActOBSPushToTalk, Target: "Mic", MIDI: &MIDIKey{Status: 0xB0, Data1: 64, Rev: true}}}
+	d.FireMIDIMsg(binds, "", 0xB0, 64, 127) // inverted pedal at rest sends 127: no edge
+	d.FireMIDIMsg(binds, "", 0xB0, 64, 0)   // physical press = 0
+	d.FireMIDIMsg(binds, "", 0xB0, 64, 0)   // deduped
+	d.FireMIDIMsg(binds, "", 0xB0, 64, 127) // physical release
+	if !eqSeq(r.seq, "Mic:down", "Mic:up") {
+		t.Fatalf("got %v", r.seq)
+	}
+}
+
+func TestPushToTalkToggleMode(t *testing.T) {
+	d := NewDispatcher()
+	var r holdRec
+	d.RegisterHold(ActOBSPushToTalk, r.fn)
+	binds := []Bind{{Action: ActOBSPushToTalk, Target: "Mic", MIDI: &MIDIKey{Status: 0xB0, Data1: 64, Mode: ModeToggle}}}
+	for _, v := range []byte{127, 0, 127, 0} {
+		d.FireMIDIMsg(binds, "", 0xB0, 64, v)
+	}
+	if !eqSeq(r.seq, "Mic:down", "Mic:up") {
+		t.Fatalf("toggle: got %v", r.seq)
+	}
+	// inverted + toggle: latch flips on the 0 edge (the inverted pedal's physical press)
+	var r2 holdRec
+	d2 := NewDispatcher()
+	d2.RegisterHold(ActOBSPushToTalk, r2.fn)
+	inv := []Bind{{Action: ActOBSPushToTalk, Target: "Mic", MIDI: &MIDIKey{Status: 0xB0, Data1: 64, Mode: ModeToggle, Rev: true}}}
+	for _, v := range []byte{0, 127, 0} { // press, release (ignored), press
+		d2.FireMIDIMsg(inv, "", 0xB0, 64, v)
+	}
+	if !eqSeq(r2.seq, "Mic:down", "Mic:up") {
+		t.Fatalf("inverted toggle: got %v", r2.seq)
+	}
+}
+
+func TestPushToTalkNoteKeyReleasesOnNoteOff(t *testing.T) {
+	d := NewDispatcher()
+	var r holdRec
+	d.RegisterHold(ActOBSPushToTalk, r.fn)
+	binds := []Bind{{Action: ActOBSPushToTalk, Target: "Mic", MIDI: &MIDIKey{Status: 0x91, Data1: 36}}}
+	d.FireMIDIMsg(binds, "", 0x91, 36, 100)
+	d.FireMIDIMsg(binds, "", 0x81, 36, 64) // note-off with release velocity
+	d.FireMIDIMsg(binds, "", 0x91, 36, 100)
+	d.FireMIDIMsg(binds, "", 0x91, 36, 0) // vel-0 note-on
+	d.FireMIDIMsg(binds, "", 0x80, 36, 0) // other channel: ignored
+	if !eqSeq(r.seq, "Mic:down", "Mic:up", "Mic:down", "Mic:up") {
+		t.Fatalf("got %v", r.seq)
+	}
+}
+
+func TestReleaseStaleFiresUpForRemovedHeldBind(t *testing.T) {
+	d := NewDispatcher()
+	var r holdRec
+	d.RegisterHold(ActOBSPushToTalk, r.fn)
+	held := Bind{Action: ActOBSPushToTalk, Target: "Mic", MIDI: &MIDIKey{Status: 0xB0, Data1: 64}}
+	idle := Bind{Action: ActOBSPushToTalk, Target: "Cam", MIDI: &MIDIKey{Status: 0xB0, Data1: 65}}
+	binds := []Bind{held, idle}
+	d.FireMIDIMsg(binds, "", 0xB0, 64, 127) // Mic held
+	if n := d.ReleaseStale(binds); n != 0 {
+		t.Fatalf("nothing removed: n=%d", n)
+	}
+	if n := d.ReleaseStale([]Bind{idle}); n != 1 {
+		t.Fatalf("removed held bind: n=%d", n)
+	}
+	if !eqSeq(r.seq, "Mic:down", "Mic:up") {
+		t.Fatalf("got %v", r.seq)
+	}
+	if n := d.ReleaseStale(nil); n != 0 { // released bind forgotten; never-pressed bind has no latch
+		t.Fatalf("second sweep: n=%d", n)
+	}
+}
+
+func TestReleaseStaleKeepsFirePathLatch(t *testing.T) {
+	d := NewDispatcher()
+	var r holdRec
+	d.RegisterHold(ActOBSPushToTalk, r.fn)
+	d.Fire(Bind{Action: ActOBSPushToTalk, Target: "Mic"}) // quick button: latched down, bind not in the list
+	if n := d.ReleaseStale(nil); n != 0 || !eqSeq(r.seq, "Mic:down") {
+		t.Fatalf("quick-button latch must survive: n=%d seq=%v", n, r.seq)
+	}
+}
+
+func TestReleaseStaleReleasesFilteredHold(t *testing.T) {
+	d := NewDispatcher()
+	var r holdRec
+	d.RegisterHold(ActOBSPushToTalk, r.fn)
+	paused := false
+	d.SetGroupFilter(func(g string) bool { return g == GroupVR || !paused })
+	binds := []Bind{{Action: ActOBSPushToTalk, Target: "Mic", MIDI: &MIDIKey{Status: 0xB0, Data1: 64}}}
+	d.FireMIDIMsg(binds, "", 0xB0, 64, 127)
+	paused = true                           // mappings paused mid-hold...
+	d.FireMIDIMsg(binds, "", 0xB0, 64, 0)   // ...so the release edge is filtered
+	if n := d.ReleaseStale(binds); n != 1 { // sweep releases it anyway
+		t.Fatalf("n=%d", n)
+	}
+	if !eqSeq(r.seq, "Mic:down", "Mic:up") {
+		t.Fatalf("got %v", r.seq)
+	}
+}
