@@ -175,18 +175,20 @@ func TestObsMuteMissedWhileDisconnectedAppliedOnReconnect(t *testing.T) {
 	}
 }
 
-// (2) newest wins: mute then unmute while disconnected -> only the unmute is applied.
+// (2) mute then unmute while disconnected -> nothing pending, nothing applied on connect.
 func TestObsPendingMuteReplacedByNewerEdge(t *testing.T) {
 	d, host, port := newDropOBS(t)
 	f := startObsInProc(t, host, port)
 	dropAndWaitDown(t, d, f)
 	_ = setMuteCall(f, "Mic", true, false)
 	_ = setMuteCall(f, "Mic", false, false)
+	if n := pendingLen(f); n != 0 { // newer unmute cancels the pending mute; unmutes never go pending
+		t.Fatalf("pending = %d", n)
+	}
 	reconnect(t, d, f)
-	waitFor(t, "pending applied", 5*time.Second, func() bool { return pendingLen(f) == 0 })
-	time.Sleep(200 * time.Millisecond)
-	if got := strings.Join(d.snap(), ","); got != "Mic=false" {
-		t.Fatalf("only the newest edge may land: %s", got)
+	time.Sleep(300 * time.Millisecond)
+	if got := strings.Join(d.snap(), ","); got != "" {
+		t.Fatalf("a stale unmute must not be applied late: %s", got)
 	}
 }
 

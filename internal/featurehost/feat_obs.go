@@ -103,8 +103,9 @@ func (f *obsFeature) trackHeld(r obsSetMuteReq) {
 }
 
 // setMute records req as the input's desired state and applies it via c (nil = not connected).
-// A failed or impossible apply leaves it pending for applyPending on the next connect - a mute
-// lost to an OBS drop must not leave a push-to-talk mic open. The error still returns to the
+// A failed or impossible MUTE stays pending for applyPending on the next connect - a mute
+// lost to an OBS drop must not leave a push-to-talk mic open. A failed unmute is dropped (and
+// cancels an older pending mute): OBS starting later must never open a mic. The error still returns to the
 // caller (daemon's rate-limited warning).
 func (f *obsFeature) setMute(ctx context.Context, c *obs.Client, req obsSetMuteReq) error {
 	f.trackHeld(req)
@@ -114,7 +115,11 @@ func (f *obsFeature) setMute(ctx context.Context, c *obs.Client, req obsSetMuteR
 	}
 	f.muteSeq[req.Input]++
 	seq := f.muteSeq[req.Input]
-	f.pending[req.Input] = req // cleared below once the apply succeeds
+	if req.Muted {
+		f.pending[req.Input] = req // cleared below once the apply succeeds
+	} else {
+		delete(f.pending, req.Input) // only mutes are applied late: never open a mic on a stale unmute
+	}
 	f.heldMu.Unlock()
 	if c == nil {
 		return errObsNotConnected

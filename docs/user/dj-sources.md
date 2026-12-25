@@ -49,7 +49,7 @@ on a Komplete Kontrol keyboard (CC 64) as push-to-talk for the mic input in OBS.
 Also available: **Push-to-mute** (held = muted), **Mute source**, **Unmute source**. Every edge
 sends an explicit mute state to OBS (never a toggle), so a missed message can't flip the mic the
 wrong way; a mute that can't reach OBS (closed / reconnecting) is applied as soon as OBS
-reconnects. Mappings follow the card's "MIDI mappings active" toggle and the device's pause button;
+reconnects; a missed unmute is dropped, never applied late. Mappings follow the card's "MIDI mappings active" toggle and the device's pause button;
 pausing or deleting a mapping while the pedal is held re-mutes within a second, and quitting
 rave-mate (or turning OBS off in rave-mate) re-mutes a held push-to-talk source. If rave-mate
 crashes mid-hold the source stays as it was.
