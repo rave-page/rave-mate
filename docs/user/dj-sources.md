@@ -26,3 +26,27 @@ highest fader, stale data ignored after 2 min).
 
 The unified state feeds: overlays, the now-playing file sink (OBS text source), the recorder,
 the rave.page stream publisher, Twitch title variables, and World Sync's now-playing card.
+
+## Push-to-talk with a sustain pedal (OBS)
+
+Any MIDI pedal/pad/key can mute or unmute an OBS source - no VR needed. Example: sustain pedal
+on a Komplete Kontrol keyboard (CC 64) as push-to-talk for the mic input in OBS.
+
+1. **Settings → DJ sources → MIDI input**: on.
+2. **Settings → Recording → OBS control**: on, obs-websocket host/port/password set (status: connected).
+3. **MIDI tab → Controllers → + Add controller**, pick the keyboard's MIDI port (e.g.
+   `Komplete Kontrol A61 MIDI`). Status must read "Reading". Windows lets one app read a MIDI
+   input at a time: if the port shows "in use", close the app holding it (NI's Komplete Kontrol
+   software) or use the ravemidi driver / a loopMIDI THRU (see the card's hint).
+4. **MIDI tab → Control rave-mate → Add a mapping**: pick **Push-to-talk (hold = unmuted)**
+   under *OBS sources*, then press the pedal once. The mapping lands under the keyboard's profile.
+5. On the new row: pick the OBS source (lists OBS's inputs while connected; type a name to use it
+   while OBS is closed). Mode **momentary** = held talks; **toggle** = each press flips.
+   **Invert** if the pedal works backwards (inverted-polarity pedals send 0 when pressed).
+
+Also available: **Push-to-mute** (held = muted), **Mute source**, **Unmute source**. Every edge
+sends an explicit mute state to OBS (never a toggle), so a missed message can't flip the mic the
+wrong way. Mappings follow the card's "MIDI mappings active" toggle and the device's pause button;
+pausing or deleting a mapping while the pedal is held re-mutes within a second, and quitting
+rave-mate (or turning OBS off in rave-mate) re-mutes a held push-to-talk source. If rave-mate
+crashes mid-hold the source stays as it was.

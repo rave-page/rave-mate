@@ -21,7 +21,9 @@ in an isolated subprocess so a GPU/driver fault never kills the app.
 
 SteamVR input bindings (proper IVRInput actions - rebindable in the SteamVR binding UI) + MIDI
 keybinds dispatch app actions: STT push-to-talk, OBS mic toggle, overlay summon, app-group
-launch, etc. "Learn MIDI" captures your controller's next press.
+launch, etc. "Learn MIDI" captures your controller's next press. For OBS push-to-talk / push-to-mute on a
+pedal or pad (no VR required) use the MIDI tab instead - see
+[DJ sources → Push-to-talk](dj-sources.md#push-to-talk-with-a-sustain-pedal-obs).
 
 ## Motion studio
 
