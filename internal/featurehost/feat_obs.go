@@ -71,8 +71,12 @@ type obsFeature struct {
 	mu  sync.Mutex
 	cli *obs.Client // live obs-websocket client while a session is connected; nil otherwise
 
-	heldMu sync.Mutex
-	held   map[string]bool // inputs a push-to-talk hold has unmuted; re-muted on graceful stop. Cap: distinct bound input names (user-authored)
+	heldMu  sync.Mutex
+	held    map[string]bool          // inputs a push-to-talk hold has unmuted; re-muted on graceful stop. Cap: distinct bound input names (user-authored)
+	muteSeq map[string]uint64        // per-input setMute generation (newest wins). Cap: distinct bound input names
+	pending map[string]obsSetMuteReq // last desired state whose apply failed / OBS absent; applied once on next connect. Cap: distinct bound input names
+
+	applyMu sync.Mutex // serializes SetInputMute sends (edges vs. apply-on-connect) so the newest state lands last
 }
 
 // obsSetMuteReq is a "setMute" request. Hold marks an unmute as push-to-talk-held: the child
@@ -97,6 +101,80 @@ func (f *obsFeature) trackHeld(r obsSetMuteReq) {
 	}
 	delete(f.held, r.Input)
 }
+
+// setMute records req as the input's desired state and applies it via c (nil = not connected).
+// A failed or impossible apply leaves it pending for applyPending on the next connect - a mute
+// lost to an OBS drop must not leave a push-to-talk mic open. The error still returns to the
+// caller (daemon's rate-limited warning).
+func (f *obsFeature) setMute(ctx context.Context, c *obs.Client, req obsSetMuteReq) error {
+	f.trackHeld(req)
+	f.heldMu.Lock()
+	if f.muteSeq == nil {
+		f.muteSeq, f.pending = map[string]uint64{}, map[string]obsSetMuteReq{}
+	}
+	f.muteSeq[req.Input]++
+	seq := f.muteSeq[req.Input]
+	f.pending[req.Input] = req // cleared below once the apply succeeds
+	f.heldMu.Unlock()
+	if c == nil {
+		return errObsNotConnected
+	}
+	f.applyMu.Lock()
+	err := c.SetInputMute(ctx, req.Input, req.Muted)
+	f.applyMu.Unlock()
+	if err == nil {
+		f.clearPending(req.Input, seq)
+	}
+	return err
+}
+
+// clearPending drops input's pending entry if no newer edge replaced it.
+func (f *obsFeature) clearPending(input string, seq uint64) {
+	f.heldMu.Lock()
+	if f.muteSeq[input] == seq {
+		delete(f.pending, input)
+	}
+	f.heldMu.Unlock()
+}
+
+// applyPending applies every pending desired mute state once on a fresh session (bounded, logged
+// per input). A still-failing entry stays pending for the next connect; no other retry.
+func (f *obsFeature) applyPending(c *obs.Client) {
+	f.heldMu.Lock()
+	names := make([]string, 0, len(f.pending))
+	for n := range f.pending {
+		names = append(names, n)
+	}
+	f.heldMu.Unlock()
+	if len(names) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), obsPendingTimeout)
+	defer cancel()
+	for _, n := range names {
+		f.applyMu.Lock()
+		f.heldMu.Lock() // re-read under applyMu: a newer edge sent meanwhile already cleared/replaced it
+		req, ok := f.pending[n]
+		seq := f.muteSeq[n]
+		f.heldMu.Unlock()
+		if !ok {
+			f.applyMu.Unlock()
+			continue
+		}
+		err := c.SetInputMute(ctx, n, req.Muted)
+		f.applyMu.Unlock()
+		fields := map[string]any{"input": n, "muted": req.Muted}
+		if err != nil {
+			fields["error"] = err.Error()
+		} else {
+			f.clearPending(n, seq)
+		}
+		f.rt.Log.Info("obs", "applied mute state missed while disconnected", fields)
+	}
+}
+
+// obsPendingTimeout bounds the apply-on-connect pass.
+const obsPendingTimeout = 3 * time.Second
 
 // remuteHeld mutes every push-to-talk-held input (best effort, bounded) and forgets them.
 func (f *obsFeature) remuteHeld(c *obs.Client) {
@@ -208,6 +286,7 @@ func (f *obsFeature) session(ctx context.Context) (connected bool, _ error) {
 		recStart = time.Now().Add(-rs.Duration)
 	}
 	f.rt.Log.Info("obs", "connected", map[string]any{"host": f.cfg.Host, "recording": !recStart.IsZero()})
+	go f.applyPending(c) // off the session loop + request path; bounded by obsPendingTimeout
 	f.emitState(obsState{Connected: true, Recording: !recStart.IsZero(), RecStartedAt: recStart})
 
 	// Auto-manage the overlay browser source (best-effort; errors are logged, never fatal).
@@ -430,6 +509,13 @@ type obsSourceFilterListReq struct {
 // return value (string / []obs.InputInfo / int); error-only methods return a nil result.
 func (f *obsFeature) Handle(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
 	c := f.getCli()
+	if method == "setMute" { // records desired state even while disconnected (applyPending)
+		var req obsSetMuteReq
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, err
+		}
+		return nil, f.setMute(ctx, c, req)
+	}
 	if c == nil {
 		return nil, errObsNotConnected
 	}
@@ -526,13 +612,6 @@ func (f *obsFeature) Handle(ctx context.Context, method string, params json.RawM
 			return nil, err
 		}
 		return json.Marshal(muted)
-	case "setMute":
-		var req obsSetMuteReq
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, err
-		}
-		f.trackHeld(req)
-		return nil, c.SetInputMute(ctx, req.Input, req.Muted)
 	case "getStreamStatus":
 		st, err := c.GetStreamStatus(ctx)
 		if err != nil {

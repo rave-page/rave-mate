@@ -43,10 +43,13 @@ on a Komplete Kontrol keyboard (CC 64) as push-to-talk for the mic input in OBS.
 5. On the new row: pick the OBS source (lists OBS's inputs while connected; type a name to use it
    while OBS is closed). Mode **momentary** = held talks; **toggle** = each press flips.
    **Invert** if the pedal works backwards (inverted-polarity pedals send 0 when pressed).
+6. Push-to-talk only mutes the source on the first pedal release: mute it once in OBS (or tap
+   the pedal) before going live.
 
 Also available: **Push-to-mute** (held = muted), **Mute source**, **Unmute source**. Every edge
 sends an explicit mute state to OBS (never a toggle), so a missed message can't flip the mic the
-wrong way. Mappings follow the card's "MIDI mappings active" toggle and the device's pause button;
+wrong way; a mute that can't reach OBS (closed / reconnecting) is applied as soon as OBS
+reconnects. Mappings follow the card's "MIDI mappings active" toggle and the device's pause button;
 pausing or deleting a mapping while the pedal is held re-mutes within a second, and quitting
 rave-mate (or turning OBS off in rave-mate) re-mutes a held push-to-talk source. If rave-mate
 crashes mid-hold the source stays as it was.
