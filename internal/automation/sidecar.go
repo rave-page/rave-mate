@@ -38,7 +38,8 @@ func moveSidecars(log Logger, oldMedia, newMedia string) {
 		if src == dst {
 			continue
 		}
-		if fi, err := os.Stat(src); err != nil || !fi.Mode().IsRegular() {
+		// Lstat: a symlink/reparse point is never followed - the FILE rewrite would write through it.
+		if fi, err := os.Lstat(src); err != nil || !fi.Mode().IsRegular() {
 			continue // no sidecar
 		}
 		if _, err := os.Lstat(dst); err == nil || !errors.Is(err, fs.ErrNotExist) {
@@ -60,6 +61,12 @@ func moveSidecars(log Logger, oldMedia, newMedia string) {
 // rewriteCueFile points the FILE line(s) of cue at newName where they named oldName. Bytes outside
 // those lines (BOM, line endings, other commands) are kept as-is.
 func rewriteCueFile(path, oldName, newName string) error {
+	// Re-check after the move: plain files only, never through a link.
+	if li, err := os.Lstat(path); err != nil {
+		return err
+	} else if !li.Mode().IsRegular() {
+		return errors.New("sidecar is not a regular file")
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err

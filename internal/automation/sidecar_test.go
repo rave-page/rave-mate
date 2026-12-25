@@ -174,3 +174,25 @@ func TestRewriteCue(t *testing.T) {
 		}
 	}
 }
+
+// A symlinked .cue is not a sidecar: neither moved nor written through.
+func TestSidecarSymlinkIgnored(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(t.TempDir(), "victim.cue")
+	body := "FILE \"old.flac\" WAVE\n"
+	if err := os.WriteFile(victim, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "old.cue")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	moveSidecars(nil, filepath.Join(dir, "old.flac"), filepath.Join(dir, "new.flac"))
+	if _, err := os.Lstat(filepath.Join(dir, "new.cue")); err == nil {
+		t.Fatal("symlinked sidecar was moved")
+	}
+	got, err := os.ReadFile(victim)
+	if err != nil || string(got) != body {
+		t.Fatalf("link target changed: %q err=%v", got, err)
+	}
+}
