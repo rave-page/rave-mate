@@ -27,13 +27,16 @@ func eventAPI(t *testing.T) string {
 	return srv.URL
 }
 
-// renamePass runs rename-from-event once over every file in dir (one sweep) and returns how many
-// files it actually renamed.
+// renamePass runs rename-from-event once over every non-sidecar file in dir (one sweep, as
+// sweepEntries filters) and returns how many files it actually renamed.
 func renamePass(t *testing.T, e engine, dir string, act Action) int {
 	t.Helper()
 	moved := 0
 	for _, f := range dirNames(t, dir) {
 		p := filepath.Join(dir, f)
+		if isSidecar(Match{}, p) {
+			continue
+		}
 		out, err := runStep(context.Background(), e, act, dir, p, p, survivors{})
 		if err != nil {
 			t.Fatalf("rename %s: %v", f, err)

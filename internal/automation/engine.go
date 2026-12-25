@@ -28,18 +28,23 @@ type engine struct {
 	creds    func() (apiBaseURL, token string) // rename-from-event event lookup; nil = none
 	bookings *setcue.Source
 	reloc    func(oldPath, newPath string) // relocation fan-out; nil = none
+	log      Logger                        // sidecar warnings; nil = silent
 }
 
-// relocated reports a completed step that moved the working file (rename/move-to, out != in).
-// Both run paths call it at their single post-step point, so each relocation fires exactly once.
+// relocated reports a completed step that moved the working file (rename/move-to, out != in):
+// sidecars follow it, then the fan-out. Both run paths call it at their single post-step point,
+// so each relocation fires exactly once.
 func (e engine) relocated(a Action, in, out string) {
-	if e.reloc == nil || in == "" || out == "" || out == in {
+	if in == "" || out == "" || out == in {
 		return
 	}
 	if a.Type != ActionRename && a.Type != ActionMove {
 		return
 	}
-	e.reloc(in, out)
+	moveSidecars(e.log, in, out)
+	if e.reloc != nil {
+		e.reloc(in, out)
+	}
 }
 
 // credentials returns the API base+token for rename-from-event ("" = not configured).

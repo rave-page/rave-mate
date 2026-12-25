@@ -594,7 +594,7 @@ func (m *Service) CoordConflict(id string) (SweepConflict, bool) {
 // engine bundles the run dependencies both chain paths share, so background/scheduled runs and
 // interactive runs provably take their worker/presets/credentials from one place.
 func (m *Service) engine() engine {
-	return engine{st: m.st, w: m.w, presets: m.presets, creds: m.bgCreds, bookings: m.bookings, reloc: m.fireRelocate}
+	return engine{st: m.st, w: m.w, presets: m.presets, creds: m.bgCreds, bookings: m.bookings, reloc: m.fireRelocate, log: m.log}
 }
 
 func (m *Service) execute(ctx context.Context, a Automation, filePath, trigger string) Run {
@@ -758,7 +758,7 @@ func (m *Service) sweepEntries(a Automation) []SweepFile {
 		if err != nil || fi.IsDir() {
 			continue
 		}
-		if a.Match.matches(strings.ToLower(filepath.Ext(p)), filepath.Base(p), fi.Size(), fi.ModTime()) {
+		if !isSidecar(a.Match, p) && a.Match.matches(strings.ToLower(filepath.Ext(p)), filepath.Base(p), fi.Size(), fi.ModTime()) {
 			out = append(out, SweepFile{Path: p, Name: e.Name(), Size: fi.Size(), ModTime: fi.ModTime()})
 		}
 	}
@@ -769,7 +769,7 @@ func (m *Service) sweepEntries(a Automation) []SweepFile {
 // The mtime comes from the stat this already does - no extra stat on the watch/sweep path.
 func (m *Service) eligible(a Automation, path string) bool {
 	fi, err := os.Stat(path)
-	if err != nil || fi.IsDir() {
+	if err != nil || fi.IsDir() || isSidecar(a.Match, path) {
 		return false
 	}
 	return a.Match.matches(strings.ToLower(filepath.Ext(path)), filepath.Base(path), fi.Size(), fi.ModTime())
