@@ -507,6 +507,9 @@ func (m *Service) RunManual(ctx context.Context, id, filePath string) (Run, erro
 	if !ok {
 		return Run{}, fmt.Errorf("automation %q not found", id)
 	}
+	if err := busyErr(filePath); err != nil {
+		return Run{}, err
+	}
 	if m.coord == nil {
 		return m.execute(ctx, a, filePath, "manual-file"), nil
 	}
@@ -667,6 +670,12 @@ func (m *Service) sweepRun(ctx context.Context, a Automation, trigger string) Sw
 	for _, f := range m.sweep(a) {
 		if ctx.Err() != nil {
 			return res
+		}
+		// Busy-file gate (busy.go): a file still being written is skipped without a Run record -
+		// the preview still lists it; the watcher's busy-retry or the next sweep picks it up.
+		if fileBusy(f) {
+			m.log.Info(source, "sweep skipped busy file", map[string]any{"automationId": a.ID, "file": f, "trigger": trigger})
+			continue
 		}
 		res.Runs = append(res.Runs, m.execute(ctx, a, f, trigger))
 	}

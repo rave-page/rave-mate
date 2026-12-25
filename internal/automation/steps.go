@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -142,7 +143,11 @@ func (e engine) planRename(ctx context.Context, act Action, current string) (str
 		}
 		return "", nil, "", err
 	}
-	return renameTarget(current, fi.ModTime(), act, matched), matched, "", nil
+	target := renameTarget(current, fi.ModTime(), act, matched)
+	if alreadyNamed(current, target) {
+		target = current // preview + commit agree: nothing to rename
+	}
+	return target, matched, "", nil
 }
 
 func renameTarget(current string, mtime time.Time, act Action, matched *MatchedEvent) string {
@@ -182,6 +187,10 @@ func (m *Service) buildRename(ctx context.Context, rc *runContext, act Action) (
 	if matched != nil && matched.ID == "" {
 		matched = nil
 	}
+	// Already named: nil proposal = no manual gate for a no-op; commit returns current unchanged.
+	if proposed == rc.currentPath {
+		return nil, proposed, "", nil
+	}
 	proposal := map[string]any{
 		"kind": "rename", "currentPath": rc.currentPath, "proposedPath": proposed,
 		"matchedEvent": matched, // nil when no booking matched the timestamp
@@ -189,10 +198,11 @@ func (m *Service) buildRename(ctx context.Context, rc *runContext, act Action) (
 	return proposal, proposed, "", nil
 }
 
-// commitRename moves currentPath→target, de-colliding with -2/-3… suffixes.
+// commitRename moves currentPath→target, de-colliding with -2/-3… suffixes. A file that already
+// carries the target name (alreadyNamed) is a no-op returning current.
 func commitRename(current, target string) (string, error) {
-	if target == current {
-		return target, nil
+	if target == current || alreadyNamed(current, target) {
+		return current, nil
 	}
 	target = dedupePath(target)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -409,6 +419,44 @@ func cachedSilenceProbe(ctx context.Context, st *store.Store, w Worker, path str
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+// alreadyNamed reports whether current already is target or one of its dedupePath forms
+// (<stem>-<n><ext>, n >= 2, no leading zero) in the same dir. Without it every such file renamed
+// to the lowest free suffix, which freed another suffix and fired another watch event: N files
+// sharing one target swapped names forever (2026-12-25: 44k runs in 4.5 h). Case-insensitive on
+// Windows (NTFS), exact elsewhere.
+func alreadyNamed(current, target string) bool {
+	eq := func(a, b string) bool { return a == b }
+	if runtime.GOOS == "windows" {
+		eq = strings.EqualFold
+	}
+	if !eq(filepath.Clean(filepath.Dir(current)), filepath.Clean(filepath.Dir(target))) {
+		return false
+	}
+	cur, tgt := filepath.Base(current), filepath.Base(target)
+	if eq(cur, tgt) {
+		return true
+	}
+	ext := filepath.Ext(tgt)
+	if len(cur) < len(ext) || !eq(cur[len(cur)-len(ext):], ext) {
+		return false
+	}
+	stem := strings.TrimSuffix(tgt, ext)
+	rest := cur[:len(cur)-len(ext)]
+	if len(rest) <= len(stem)+1 || !eq(rest[:len(stem)], stem) || rest[len(stem)] != '-' {
+		return false
+	}
+	n := rest[len(stem)+1:]
+	if n[0] == '0' {
+		return false
+	}
+	for _, c := range n {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return n != "1"
+}
 
 // dedupePath returns path, or path-2/path-3… if it (and earlier suffixes) exist.
 func dedupePath(path string) string {

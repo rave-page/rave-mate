@@ -10,8 +10,13 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-// debounceDelay waits for writes to settle before dispatching (file may still be copying).
-const debounceDelay = 2 * time.Second
+// debounceDelay waits for writes to settle before dispatching (file may still be copying). Var so
+// tests can shrink it.
+var debounceDelay = 2 * time.Second
+
+// maxBusyPaths caps the paths held in busy-retry at once. Past it a busy path is dropped (Warn) and
+// left to the next schedule sweep - the sweep applies the same gate.
+const maxBusyPaths = 256
 
 // partialSuffixes mark in-progress writes; skip until the final rename lands.
 var partialSuffixes = []string{".tmp", ".part", ".crdownload", ".download", ".filepart"}
@@ -23,9 +28,16 @@ type Watcher struct {
 	onFile func(automationID, path string)
 	fsw    *fsnotify.Watcher
 
-	mu      sync.Mutex
-	dirs    map[string][]string    // watched dir → automation IDs
-	timers  map[string]*time.Timer // pending per-path debounce
+	mu   sync.Mutex
+	dirs map[string][]string // watched dir → automation IDs
+	// timers: one pending debounce OR busy-retry timer per path, never both (same map entry).
+	// Bounded by the distinct paths with events in watched dirs; an entry is removed when its timer
+	// fires, and a busy path re-arms at most one timer per busyRetryDelay until it is free, gone, or
+	// the watcher stops.
+	timers map[string]*time.Timer
+	// busy: paths currently in busy-retry (log once per path, cap maxBusyPaths). Cleared on
+	// dispatch, vanish, unwatched dir, or Stop.
+	busy    map[string]struct{}
 	stopped bool
 
 	done chan struct{}
@@ -43,6 +55,7 @@ func NewWatcher(log Logger, onFile func(automationID, path string)) (*Watcher, e
 		fsw:    fsw,
 		dirs:   map[string][]string{},
 		timers: map[string]*time.Timer{},
+		busy:   map[string]struct{}{},
 		done:   make(chan struct{}),
 	}
 	go w.loop()
@@ -105,6 +118,7 @@ func (w *Watcher) Stop() {
 		t.Stop()
 		delete(w.timers, p)
 	}
+	clear(w.busy)
 	err := w.fsw.Close()
 	w.mu.Unlock()
 
@@ -181,12 +195,20 @@ func (w *Watcher) dispatch(path string) {
 	w.mu.Unlock()
 
 	if stopped || len(ids) == 0 {
+		w.unbusy(path)
 		return
 	}
 	fi, err := os.Stat(path)
 	if err != nil || fi.IsDir() { // vanished or a directory
+		w.unbusy(path)
 		return
 	}
+	// Still being written (OBS mid-recording): never start a chain on it - re-check later instead.
+	if fileBusy(path) {
+		w.retryBusy(path)
+		return
+	}
+	w.unbusy(path)
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
@@ -195,6 +217,36 @@ func (w *Watcher) dispatch(path string) {
 		w.log.Info(source, "file dispatched", map[string]any{"automation": id, "path": abs})
 		w.onFile(id, abs)
 	}
+}
+
+// retryBusy re-arms path's timer with busyRetryDelay. A fresh fsnotify event that already armed a
+// debounce wins (it dispatches sooner and re-checks busy itself). Logs once per path.
+func (w *Watcher) retryBusy(path string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return
+	}
+	if _, ok := w.timers[path]; ok {
+		return
+	}
+	if _, ok := w.busy[path]; !ok {
+		if len(w.busy) >= maxBusyPaths {
+			w.log.Warn(source, "file busy, retry cap reached - left to the next sweep", map[string]any{"path": path})
+			return
+		}
+		w.busy[path] = struct{}{}
+		w.log.Info(source, "file busy (still being written), will retry", map[string]any{
+			"path": path, "retryIn": busyRetryDelay.String(),
+		})
+	}
+	w.timers[path] = time.AfterFunc(busyRetryDelay, func() { w.dispatch(path) })
+}
+
+func (w *Watcher) unbusy(path string) {
+	w.mu.Lock()
+	delete(w.busy, path)
+	w.mu.Unlock()
 }
 
 // isPartial reports whether name is a dotfile or in-progress-write temp file.

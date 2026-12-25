@@ -63,6 +63,9 @@ func (m *Service) StartRun(mode RunMode, id, filePath string) (string, error) {
 	if _, err := os.Stat(filePath); err != nil {
 		return "", fmt.Errorf("file not found: %s", filePath)
 	}
+	if err := busyErr(filePath); err != nil {
+		return "", err
+	}
 	rc := &runContext{runID: newRunID(), auto: a, mode: mode, origPath: filePath, currentPath: filePath}
 	m.runsMu.Lock()
 	if m.active == nil {
@@ -202,7 +205,7 @@ func (m *Service) runInteractive(ctx context.Context, rc *runContext, trigger st
 			status, runErr = "error", err.Error()
 			break
 		}
-		rc.surv.step(act, false, "")
+		rc.surv.ran(act, rc.currentPath, out)
 		if act.Type == ActionDelete {
 			// Delete is terminal: it consumed the chain's INPUT, so any trailing step would run
 			// against a file whose provenance is now ambiguous - report them skipped instead.

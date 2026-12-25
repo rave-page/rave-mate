@@ -72,6 +72,17 @@ func (s *survivors) step(a Action, skipped bool, skipMsg string) {
 	s.produced++
 }
 
+// ran records a step that completed without error. A rename whose output is its input (the file
+// already carried its template name, alreadyNamed) relocated nothing: the original is still the
+// sole copy, so it counts as a skip - a later delete must not erase it.
+func (s *survivors) ran(a Action, in, out string) {
+	if a.Type == ActionRename && out == in {
+		s.step(a, true, "The rename changed nothing - the file already carries its template name.")
+		return
+	}
+	s.step(a, false, "")
+}
+
 // err reports why a delete must refuse, nil if it may proceed. A chain with NO producing steps
 // ([delete], [copy, delete]) is an explicit purge/archive-purge - allowed. A chain that asked
 // for a new file and got none is the total-data-loss shape - refused.
@@ -141,7 +152,7 @@ func runChain(ctx context.Context, e engine, log Logger, a Automation, filePath,
 			failed = true
 			break
 		}
-		surv.step(act, false, "")
+		surv.ran(act, current, next)
 		step.OK = true
 		step.OutputPath = next // "" for delete: it erases the chain's input and produces no file
 		run.Steps = append(run.Steps, step)
@@ -381,15 +392,27 @@ func transcodeOut(outDir, current string, preset transcode.Preset) string {
 	return filepath.Join(outDir, base+"-"+preset.ID+preset.Ext())
 }
 
-// moveFile renames src→dst, falling back to copy+remove on a cross-device rename error.
-func moveFile(src, dst string) error {
-	if err := os.Rename(src, dst); err == nil {
+// moveFile renames src→dst, falling back to copy+remove ONLY on a cross-device rename error.
+func moveFile(src, dst string) error { return moveFileWith(src, dst, os.Rename, os.Remove) }
+
+// moveFileWith is moveFile with injectable rename/remove (tests). Any non-cross-device rename
+// error (sharing violation, access denied) is returned as-is: copying a file another process
+// holds open duplicated a live OBS recording 7x on 2026-12-25. A failed fallback never leaves
+// a duplicate - the dst copy is removed again (best effort).
+func moveFileWith(src, dst string, rename func(string, string) error, remove func(string) error) error {
+	err := rename(src, dst)
+	if err == nil {
 		return nil
 	}
-	if err := copyFile(src, dst); err != nil {
+	if !isCrossDevice(err) {
 		return err
 	}
-	if err := os.Remove(src); err != nil {
+	if err := copyFile(src, dst); err != nil {
+		_ = os.Remove(dst) // best effort: partial copy; absent dst is fine
+		return err
+	}
+	if err := remove(src); err != nil {
+		_ = os.Remove(dst) // best effort: src still intact, the copy must not survive as a duplicate
 		return fmt.Errorf("remove src after copy: %w", err)
 	}
 	return nil

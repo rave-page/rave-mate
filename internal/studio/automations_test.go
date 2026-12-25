@@ -252,6 +252,10 @@ func TestStudioAutomationsRoundTrip(t *testing.T) {
 	if err := os.WriteFile(src, []byte("data"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Finished recording: past the busy gate's settle window (automation/busy.go).
+	if at := time.Now().Add(-time.Hour); os.Chtimes(src, at, at) != nil {
+		t.Fatal("chtimes")
+	}
 	run := cl.call("automations.runManual", map[string]any{"id": autoID, "filePath": src})
 	runID, _ := run["runId"].(string)
 	if runID == "" {
