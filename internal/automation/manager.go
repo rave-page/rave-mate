@@ -46,6 +46,10 @@ type Service struct {
 	changeSub map[int]func() // CRUD-change subscribers (UI live-refresh)
 	changeSeq int
 
+	relocMu  sync.Mutex
+	relocSub map[int]func(oldPath, newPath string) // relocation subscribers (capture-row repoint)
+	relocSeq int
+
 	// Change-aware caches for the ~1Hz webui Automations tab. List/ListSchedules/Runs each
 	// full-scan bbolt (ForEach-copy + unmarshal-all; Runs also sorts); cache the built, sorted
 	// result and invalidate on any write to the matching bucket. Guarded by cacheMu. Callers get a
@@ -112,6 +116,48 @@ func (m *Service) OnChange(fn func()) func() {
 		delete(m.changeSub, id)
 		m.changeMu.Unlock()
 	}
+}
+
+// OnRelocate subscribes to working-file relocations: a rename or move-to step moved the file
+// from oldPath to newPath (any run path; not copy, not transcode/trim outputs, not no-op renames).
+// Called synchronously on the run goroutine, in step order - keep fn quick. A panic in fn is
+// recovered and logged; the run continues. Returns an unsubscribe func.
+func (m *Service) OnRelocate(fn func(oldPath, newPath string)) func() {
+	m.relocMu.Lock()
+	if m.relocSub == nil {
+		m.relocSub = map[int]func(string, string){}
+	}
+	id := m.relocSeq
+	m.relocSeq++
+	m.relocSub[id] = fn
+	m.relocMu.Unlock()
+	return func() {
+		m.relocMu.Lock()
+		delete(m.relocSub, id)
+		m.relocMu.Unlock()
+	}
+}
+
+func (m *Service) fireRelocate(oldPath, newPath string) {
+	m.relocMu.Lock()
+	subs := make([]func(string, string), 0, len(m.relocSub))
+	for _, fn := range m.relocSub {
+		subs = append(subs, fn)
+	}
+	m.relocMu.Unlock()
+	for _, fn := range subs {
+		m.callRelocate(fn, oldPath, newPath)
+	}
+}
+
+// callRelocate runs one subscriber; a panic is logged, never propagated into the run.
+func (m *Service) callRelocate(fn func(string, string), oldPath, newPath string) {
+	defer func() {
+		if r := recover(); r != nil && m.log != nil {
+			m.log.Warn(source, "relocate hook panicked", map[string]any{"panic": fmt.Sprint(r)})
+		}
+	}()
+	fn(oldPath, newPath)
 }
 
 func (m *Service) fireChange() {
@@ -548,7 +594,7 @@ func (m *Service) CoordConflict(id string) (SweepConflict, bool) {
 // engine bundles the run dependencies both chain paths share, so background/scheduled runs and
 // interactive runs provably take their worker/presets/credentials from one place.
 func (m *Service) engine() engine {
-	return engine{st: m.st, w: m.w, presets: m.presets, creds: m.bgCreds, bookings: m.bookings}
+	return engine{st: m.st, w: m.w, presets: m.presets, creds: m.bgCreds, bookings: m.bookings, reloc: m.fireRelocate}
 }
 
 func (m *Service) execute(ctx context.Context, a Automation, filePath, trigger string) Run {

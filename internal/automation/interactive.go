@@ -206,6 +206,7 @@ func (m *Service) runInteractive(ctx context.Context, rc *runContext, trigger st
 			break
 		}
 		rc.surv.ran(act, rc.currentPath, out)
+		m.engine().relocated(act, rc.currentPath, out)
 		if act.Type == ActionDelete {
 			// Delete is terminal: it consumed the chain's INPUT, so any trailing step would run
 			// against a file whose provenance is now ambiguous - report them skipped instead.

@@ -1431,6 +1431,7 @@ func run(parent context.Context, serviceMode bool) error {
 		}
 		autoMgr = automation.NewManager(st, autoWorker, presetResolver, log)
 		autoMgr.SetBookings(bookings)
+		wireCaptureRelocation(autoMgr, lib, log)
 		autoIface = autoMgr
 	}
 
@@ -2312,6 +2313,35 @@ func midiControllerInits(cs []config.MIDIControllerMap) []featurehost.MidiContro
 		out = append(out, featurehost.MidiControllerInit{Name: c.Name, Port: port, ThruPort: thru, Bindings: bs})
 	}
 	return out
+}
+
+// wireCaptureRelocation keeps set_recordings paths in step with automation renames/moves, in
+// both orders: the hook repoints rows already saved; the resolver maps a path relocated before
+// its capture row landed (only when nothing exists at the stored path any more).
+func wireCaptureRelocation(autoMgr *automation.Service, lib *libdb.DB, log *logbus.Bus) {
+	if lib == nil {
+		return
+	}
+	relocs := automation.NewRelocations(nil)
+	lib.SetRecordingPathResolver(func(p string) string {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		return relocs.Resolve(p)
+	})
+	autoMgr.OnRelocate(func(oldPath, newPath string) {
+		relocs.Record(oldPath, newPath)
+		n, err := lib.RelocateSetRecording(oldPath, newPath)
+		if err != nil {
+			log.Warn("setcapture", "repoint set recording failed", map[string]any{
+				"from": filepath.Base(oldPath), "to": filepath.Base(newPath), "error": err.Error()})
+			return
+		}
+		if n > 0 {
+			log.Info("setcapture", "set recording followed automation relocate", map[string]any{
+				"from": filepath.Base(oldPath), "to": filepath.Base(newPath), "rows": n})
+		}
+	})
 }
 
 // linkCaptures persists captured set files and time-links each to the recorder tracklist

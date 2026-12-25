@@ -149,6 +149,9 @@ type DB struct {
 	// LibraryVersion() does NOT cover set_recordings, so caches of the captured-sets list key on
 	// this - incl. featurehost-created (icecast/obs) captures, which never touch webui.
 	setRecVer atomic.Int64
+	// setRecResolve maps a capture path to where it lives now before SaveSetRecording stores it
+	// (automation relocated the file before the capture row landed). nil = identity.
+	setRecResolve atomic.Pointer[func(string) string]
 	// chgVer mirrors the change_log epoch in memory so LibraryVersion() is an atomic load, not a
 	// SELECT MAX(seq) on the caller's goroutine (SetMaxOpenConns(1): that query queues behind any
 	// writer, and the webui render lane called it per render). Seeded once from the table, then

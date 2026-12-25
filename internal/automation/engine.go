@@ -27,6 +27,19 @@ type engine struct {
 	presets  PresetResolver
 	creds    func() (apiBaseURL, token string) // rename-from-event event lookup; nil = none
 	bookings *setcue.Source
+	reloc    func(oldPath, newPath string) // relocation fan-out; nil = none
+}
+
+// relocated reports a completed step that moved the working file (rename/move-to, out != in).
+// Both run paths call it at their single post-step point, so each relocation fires exactly once.
+func (e engine) relocated(a Action, in, out string) {
+	if e.reloc == nil || in == "" || out == "" || out == in {
+		return
+	}
+	if a.Type != ActionRename && a.Type != ActionMove {
+		return
+	}
+	e.reloc(in, out)
 }
 
 // credentials returns the API base+token for rename-from-event ("" = not configured).
@@ -153,6 +166,7 @@ func runChain(ctx context.Context, e engine, log Logger, a Automation, filePath,
 			break
 		}
 		surv.ran(act, current, next)
+		e.relocated(act, current, next)
 		step.OK = true
 		step.OutputPath = next // "" for delete: it erases the chain's input and produces no file
 		run.Steps = append(run.Steps, step)

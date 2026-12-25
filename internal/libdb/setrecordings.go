@@ -1,6 +1,12 @@
 package libdb
 
-import "time"
+import (
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
 
 // SetRecording capture kinds.
 const (
@@ -24,6 +30,19 @@ type SetRecording struct {
 	Bytes       int64     `json:"bytes"`
 }
 
+// SetRecordingPathResolver installs fn to rewrite Path on every SaveSetRecording (nil clears).
+// Covers the save-after-relocate order: the file moved before its capture row was written.
+func (d *DB) SetRecordingPathResolver(fn func(string) string) {
+	if d == nil {
+		return
+	}
+	if fn == nil {
+		d.setRecResolve.Store(nil)
+		return
+	}
+	d.setRecResolve.Store(&fn)
+}
+
 // SaveSetRecording upserts a captured-set row (nil-safe). Keyed by ID so the capture-end
 // update overwrites the capture-start insert with final ended_at/bytes.
 func (d *DB) SaveSetRecording(s SetRecording) error {
@@ -36,6 +55,9 @@ func (d *DB) SaveSetRecording(s SetRecording) error {
 	}
 	if s.Kind == "" {
 		s.Kind = SetKindIcecast
+	}
+	if fn := d.setRecResolve.Load(); fn != nil && s.Path != "" {
+		s.Path = (*fn)(s.Path)
 	}
 	_, err := d.db.Exec(`
 		INSERT INTO set_recordings (id, recording_id, path, format, mount, kind, started_at, ended_at, bytes)
@@ -103,6 +125,75 @@ func (d *DB) DeleteSetRecording(id string) error {
 		d.bumpSetRec()
 	}
 	return err
+}
+
+// RelocateSetRecording repoints every capture row whose path is oldPath at newPath (nil-safe) -
+// an automation renamed/moved the file. Returns rows updated; no match is not an error.
+// Matched in Go via setRecPathKey: rows mix separators + drive-letter case, and there is no path
+// index to exploit anyway (table holds one row per capture file - small).
+func (d *DB) RelocateSetRecording(oldPath, newPath string) (int64, error) {
+	if d == nil || d.db == nil || oldPath == "" || newPath == "" {
+		return 0, nil
+	}
+	key := setRecPathKey(oldPath)
+	rows, err := d.db.Query(`SELECT id, path FROM set_recordings`)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id, p string
+		if err := rows.Scan(&id, &p); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		if setRecPathKey(p) == key {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	var n int64
+	for _, id := range ids {
+		res, err := tx.Exec(`UPDATE set_recordings SET path=? WHERE id=?`, newPath, id)
+		if err != nil {
+			_ = tx.Rollback() // primary error returned
+			return 0, err
+		}
+		c, err := res.RowsAffected()
+		if err != nil {
+			_ = tx.Rollback() // primary error returned
+			return 0, err
+		}
+		n += c
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		d.bumpSetRec()
+	}
+	return n, nil
+}
+
+// setRecPathKey folds a path for identity: Clean always; on Windows also `\`→`/` + lower (NTFS).
+func setRecPathKey(p string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(path.Clean(strings.ReplaceAll(p, `\`, "/")))
+	}
+	return filepath.Clean(p)
 }
 
 func (d *DB) querySetRecordings(where string, args ...any) ([]SetRecording, error) {

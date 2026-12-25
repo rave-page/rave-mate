@@ -1,6 +1,8 @@
 package libdb
 
 import (
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -106,5 +108,96 @@ func TestSetRecordingsNilSafe(t *testing.T) {
 	}
 	if got, err := d.SetRecordingsFor("y"); err != nil || got != nil {
 		t.Fatalf("nil for: %v %+v", err, got)
+	}
+}
+
+func pathOf(t *testing.T, d *DB, id string) string {
+	t.Helper()
+	all, err := d.ListSetRecordings(0)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	for _, s := range all {
+		if s.ID == id {
+			return s.Path
+		}
+	}
+	t.Fatalf("row %s missing", id)
+	return ""
+}
+
+func TestRelocateSetRecording(t *testing.T) {
+	d := openTmp(t)
+	start := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC)
+	oldP := filepath.Join("sets", "2026-12-25 03-58-17.mp4")
+	newP := filepath.Join("sets", "2026-12-25_venue_event.mp4")
+	other := filepath.Join("sets", "other.mp4")
+	for id, p := range map[string]string{"obs_1": oldP, "obs_2": other} {
+		if err := d.SaveSetRecording(SetRecording{ID: id, Path: p, Kind: SetKindOBS, StartedAt: start}); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+	}
+	v0 := d.SetRecVersion()
+	n, err := d.RelocateSetRecording(oldP, newP)
+	if err != nil || n != 1 {
+		t.Fatalf("relocate = %d, %v; want 1 row", n, err)
+	}
+	if got := pathOf(t, d, "obs_1"); got != newP {
+		t.Fatalf("obs_1 path = %q, want %q", got, newP)
+	}
+	if got := pathOf(t, d, "obs_2"); got != other {
+		t.Fatalf("obs_2 touched: %q", got)
+	}
+	if d.SetRecVersion() == v0 {
+		t.Fatal("relocate must bump SetRecVersion")
+	}
+	// No match: not an error.
+	if n, err := d.RelocateSetRecording(filepath.Join("sets", "gone.mp4"), newP); err != nil || n != 0 {
+		t.Fatalf("no-match = %d, %v; want 0, nil", n, err)
+	}
+	// Unclean spelling of the stored path still matches.
+	n, err = d.RelocateSetRecording(filepath.Join("sets", ".", "2026-12-25_venue_event.mp4"), oldP)
+	if err != nil || n != 1 {
+		t.Fatalf("clean-form relocate = %d, %v; want 1", n, err)
+	}
+}
+
+func TestRelocateSetRecordingWindowsFold(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("NTFS case/separator folding")
+	}
+	d := openTmp(t)
+	if err := d.SaveSetRecording(SetRecording{ID: "obs_1", Path: `E:\Media\Rec\Set.MP4`, StartedAt: time.Now()}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	n, err := d.RelocateSetRecording(`e:/media/rec/set.mp4`, `E:\Media\Rec\Named.mp4`)
+	if err != nil || n != 1 {
+		t.Fatalf("relocate = %d, %v; want 1", n, err)
+	}
+	if got := pathOf(t, d, "obs_1"); got != `E:\Media\Rec\Named.mp4` {
+		t.Fatalf("path = %q", got)
+	}
+}
+
+func TestSetRecordingPathResolver(t *testing.T) {
+	d := openTmp(t)
+	d.SetRecordingPathResolver(func(p string) string {
+		if p == "/sets/a.mp4" {
+			return "/sets/b.mp4"
+		}
+		return p
+	})
+	if err := d.SaveSetRecording(SetRecording{ID: "obs_1", Path: "/sets/a.mp4", StartedAt: time.Now()}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if got := pathOf(t, d, "obs_1"); got != "/sets/b.mp4" {
+		t.Fatalf("resolver not applied: %q", got)
+	}
+	d.SetRecordingPathResolver(nil)
+	if err := d.SaveSetRecording(SetRecording{ID: "obs_2", Path: "/sets/a.mp4", StartedAt: time.Now()}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if got := pathOf(t, d, "obs_2"); got != "/sets/a.mp4" {
+		t.Fatalf("cleared resolver still applied: %q", got)
 	}
 }
