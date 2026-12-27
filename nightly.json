@@ -1,13 +1,13 @@
 {
   "version": "nightly-fee96be",
-  "build": 516,
+  "build": 517,
   "commit": "fee96be",
-  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-516-20261226-fee96be.exe",
-  "sha256": "de03e30ff58548ab66f75d1ef989b36a467b314fe0087d0269f28bb393081610",
-  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-516-20261226-fee96be.exe",
-  "installer_sha256": "048f1701cccc2e3c170e08cefd6c0f0db07d5475c429408e9c2f3a14ea9bc337",
-  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-516-20261226-fee96be",
-  "linux_sha256": "5a8c2924328700e8dc660d013b93abe346e94e63a6504c4d5c3484c7ee793a14",
+  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-517-20261227-fee96be.exe",
+  "sha256": "75179baffc6c195b2b2738e6d265f4bd13523b13071cb752df8cfb2235695dd8",
+  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-517-20261227-fee96be.exe",
+  "installer_sha256": "24b1b68811d352c7dc13881095e18a01157d57f250fb7808364e27b3684a1279",
+  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-517-20261227-fee96be",
+  "linux_sha256": "08be507d510c27b01a279c26585647abad1b1a9ec4da89c2cd469eab8ef6ad83",
   "assets": [
     {
       "name": "openvr_api.dll",
@@ -25,6 +25,6 @@
       "sha256": "bee3fbafcf518285939df89ac1fb672acf45d25ec6564de8b991f60eaed2f58f"
     }
   ],
-  "released": "2026-12-26T11:33:24Z",
+  "released": "2026-12-27T11:38:52Z",
   "notes": "fix(obs): never apply a missed unmute late"
 }
