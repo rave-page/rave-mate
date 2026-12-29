@@ -160,6 +160,7 @@ const runtimeJS = `(function(){
   document.addEventListener('change', function(e){
     var el = e.target;
     if(!el || !el.getAttribute || !el.getAttribute('data-act')) return;
+    el.__rd=0; // committed to Go: its re-render owns the value now
     var v = el.type==='checkbox' ? String(el.checked) : (el.value||'');
     send({act: el.getAttribute('data-act'), val: v, id: __elId(el), mods: el.type==='checkbox'?lastMods:''});
   });
@@ -271,6 +272,7 @@ const runtimeJS = `(function(){
   document.addEventListener('input', function(e){
     var el = e.target;
     if(!el || !el.getAttribute) return;
+    if(__isText(el)) el.__rd=1;
     var preview=el.form && el.form.getAttribute('data-preview');
     if(preview) send({act:preview, val:el.name, form:formPayload(el.form)});
     var a = el.getAttribute('data-actinput'); if(!a) return;
@@ -278,6 +280,7 @@ const runtimeJS = `(function(){
   });
   document.addEventListener('submit', function(e){
     var f = e.target.closest && e.target.closest('form[data-act]'); if(!f) return; e.preventDefault();
+    for(var i=0;i<f.elements.length;i++) f.elements[i].__rd=0; // sent: never resurrect (passwords)
     send({act: f.getAttribute('data-act'), form: formPayload(f), id: __elId(f)});
   });
   // Scroll survival: innerHTML drops every descendant, so a patched list snaps to the top
@@ -290,10 +293,45 @@ const runtimeJS = `(function(){
   function __scrollLoad(n,m){ for(var k in m){
       if(k==='\x00self'){ n.scrollTop=m[k]; continue; }
       var e=document.getElementById(k); if(e) e.scrollTop=m[k]; } }
+  // Input survival: the swap also dropped typed-but-unsent text (uncontrolled forms like the
+  // VRChat login, data-act fields before change), focus + caret - any background re-render
+  // (probe landing, tick, state change) wiped what the user was typing. __rd = typed since
+  // render/commit, an expando on the element: values never leave the live DOM except the local
+  // list held across one swap. A field restores only if Go re-rendered the same value it had
+  // before (defaultValue); a different rendered value = server wins.
+  function __isText(el){ var t=el.tagName;
+    return t==='TEXTAREA' || (t==='INPUT' && !/^(checkbox|radio|file|hidden|range|color|button|submit|reset|image)$/.test(el.type)); }
+  function __fkey(f){
+    var id=f.getAttribute('id'); if(id) return 'i:'+id;
+    var fm=f.closest('form[data-act]'), nm=f.getAttribute('name');
+    if(fm && nm) return 'f:'+fm.getAttribute('data-act')+'|'+nm;
+    var a=f.getAttribute('data-act'); if(a) return 'a:'+a+'='+(f.getAttribute('data-val')||'');
+    a=f.getAttribute('data-actinput'); return a ? 'n:'+a : '';
+  }
+  // key -> field; ordinal suffix disambiguates repeated keys (list rows)
+  function __fields(n){ var m={}, seen={}, els=n.querySelectorAll('input,textarea');
+    for(var i=0;i<els.length;i++){ var f=els[i], k; if(!__isText(f) || !(k=__fkey(f))) continue;
+      seen[k]=(seen[k]||0)+1; m[k+'#'+seen[k]]=f; }
+    return m; }
+  function __inSave(n){ var keep=[], act=document.activeElement, m=null, k;
+    var els=n.querySelectorAll('input,textarea');
+    for(var i=0;i<els.length;i++){ if(els[i].__rd || els[i]===act){ m=__fields(n); break; } }
+    if(!m) return keep;
+    for(k in m){ var f=m[k], foc=f===act; if(!f.__rd && !foc) continue;
+      var r={k:k, dv:f.defaultValue, v:f.value, rd:!!f.__rd, foc:foc, s:null, e:null};
+      if(foc){ try{ r.s=f.selectionStart; r.e=f.selectionEnd; }catch(x){} }
+      keep.push(r); }
+    return keep; }
+  function __inLoad(n,keep){ if(!keep.length) return; var m=__fields(n);
+    for(var i=0;i<keep.length;i++){ var r=keep[i], f=m[r.k]; if(!f) continue; // field gone: drop
+      if(r.rd && f.defaultValue===r.dv){ f.value=r.v; f.__rd=1; }
+      if(r.foc){ try{ f.focus({preventScroll:true}); }catch(x){}
+        if(r.s!==null && f.value===r.v){ try{ f.setSelectionRange(r.s,r.e); }catch(x){} } } } }
   window.__patch = function(id, html){ var n=document.getElementById(id); if(n){
-    var sc=__scrollSave(n);
+    var sc=__scrollSave(n), keep=__inSave(n);
     n.innerHTML = html;
     __scrollLoad(n, sc);
+    __inLoad(n, keep);
     if(html.indexOf('ss-panel')>=0) __ssplace();
     if(html.indexOf('data-msestream')>=0) __mstScan();
     else if(html.indexOf('data-mse')>=0) __mseScan(); } };
