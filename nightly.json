@@ -1,13 +1,13 @@
 {
   "version": "nightly-e1021d1",
-  "build": 523,
+  "build": 524,
   "commit": "e1021d1",
-  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-523-20270101-e1021d1.exe",
-  "sha256": "8a6f0cea93922d5f10d358def09328548f0451307e84436c2db6ed6760479e92",
-  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-523-20270101-e1021d1.exe",
-  "installer_sha256": "44c1b65715a28d0ddc8f2cc47ad40ae1218b6604f3b74a15b3bcf80428478a81",
-  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-523-20270101-e1021d1",
-  "linux_sha256": "3d4ebd12761d378026eae2b2d3b49dc7dd138de61d51237ccd355e4a752eebfc",
+  "url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-524-20270102-e1021d1.exe",
+  "sha256": "818290ba384840aec5fc05cea8fb3a35895b7a6c980380ea06096fbd0e48f4af",
+  "installer_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-setup-524-20270102-e1021d1.exe",
+  "installer_sha256": "706a9a76a7904b4b8a6d2c0d7d12137d006b7ab127ad0c70fa3e54009f88f9b9",
+  "linux_url": "https://github.com/rave-page/rave-mate/releases/download/nightly/rave-mate-linux-524-20270102-e1021d1",
+  "linux_sha256": "ed63f12f401bde63827c15701f4cece2f99f0ce435e5fb4d1635926d41942856",
   "assets": [
     {
       "name": "openvr_api.dll",
@@ -25,6 +25,6 @@
       "sha256": "bee3fbafcf518285939df89ac1fb672acf45d25ec6564de8b991f60eaed2f58f"
     }
   ],
-  "released": "2027-01-01T13:28:03Z",
+  "released": "2027-01-02T12:02:20Z",
   "notes": "fix(webui): typed input survives background re-renders"
 }
